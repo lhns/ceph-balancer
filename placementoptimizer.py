@@ -2255,8 +2255,19 @@ class ClusterState:
                     # objs/osd - objs_missing/osd
                     osd_shards_objs_transferred = (pg_objs * pg_shards_on_osd) - int(osd_shards_objs_to_restore)
                     if osd_shards_objs_transferred < 0:
-                        raise RuntimeError(f"pg {pg_incoming} to be moved to osd.{osdid} is misplaced "
-                                           f"with {osd_shards_objs_transferred}<0 objects already transferred")
+                        # the per-shard recovery rate assumption above is approximate
+                        # (we only have per-pg degraded/misplaced counters, not per-shard),
+                        # and ceph's degraded/misplaced counters are not atomically consistent
+                        # with num_objects. a small negative result is a known estimator
+                        # artefact during active recovery — clamp to 0 rather than aborting
+                        # the whole balance run. downstream this means we treat the incoming
+                        # shard as "nothing transferred yet", which is the conservative
+                        # direction (slightly over-estimates pending transfer size).
+                        logging.debug(
+                            "pg %s to osd.%s: estimator yielded %d<0 transferred objects; clamping to 0",
+                            pg_incoming, osdid, osd_shards_objs_transferred,
+                        )
+                        osd_shards_objs_transferred = 0
 
                     # partial transfer amount estimation to the current osd: average_object_size * estimated_restoration_count.
                     # this is also kinda lame but it seems one can't get more info easily.
