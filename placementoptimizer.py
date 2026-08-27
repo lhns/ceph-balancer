@@ -3276,16 +3276,31 @@ class PGMappings:
             up_osds = pginfo["up"]
             acting_osds = pginfo["acting"]
 
-            self.pg_mappings[pgid] = list(up_osds)
-
             poolid = pool_from_pg(pgid)
+            pool_size = self.cluster.pools[poolid]["size"]
 
+            # for an undersized pg, crush couldn't place all shards.
+            # ec pools report the unplaced ones as CRUSH_ITEM_NONE, which
+            # replace_missing_osds() already turned into -1, but replicated pools
+            # simply report a shorter up set. normalize both, so a mapping always
+            # has one entry per shard - the crush check treats -1 as "not placed".
+            pg_mapping = list(up_osds)
+            if len(pg_mapping) < pool_size:
+                pg_mapping.extend([-1] * (pool_size - len(pg_mapping)))
+
+            self.pg_mappings[pgid] = pg_mapping
+
+            # -1 is not an osd, so it collects no shards.
             for osdid in up_osds:
+                if osdid == -1:
+                    continue
                 self.osd_pgs_up[osdid].add(pgid)
                 self.osd_pool_up_shard_count[osdid][poolid] += 1
                 self.osd_shardsize_sum_up[osdid] += self.cluster.get_pg_shardsize(pgid)
 
             for osdid in acting_osds:
+                if osdid == -1:
+                    continue
                 self.osd_pgs_acting[osdid].add(pgid)
                 self.osd_pool_acting_shard_count[osdid][poolid] += 1
                 self.osd_shardsize_sum_acting[osdid] += self.cluster.get_pg_shardsize(pgid)
@@ -4872,16 +4887,14 @@ def balance(args, cluster):
                 move_pg_shardsize = pg_candidates.get_size(move_pg)
                 logging.debug("TRY-0 moving pg %s (%s/%s) with %s from osd.%s", move_pg, move_pg_idx+1, len(pg_candidates), pformatsize(move_pg_shardsize), osd_from)
 
-                # an undersized PG (its up set is shorter than pool_size,
-                # e.g. CRUSH could not place all shards) makes PGMoveChecker
-                # raise — skip those candidates instead of aborting the whole
-                # balance run. The shard must be recovered by Ceph before any
-                # planned upmap is meaningful anyway.
-                try:
-                    try_pg_move = PGMoveChecker(pg_mappings, move_pg)
-                except RuntimeError as exc:
-                    logging.debug("SKIP pg %s from osd.%s: %s", move_pg, osd_from, exc)
+                # a pg with no placed shards at all gives us nothing to move,
+                # ceph has to recover it first. an undersized pg that still has
+                # some shards is fine - the crush check handles its -1 entries.
+                if all(osdid == -1 for osdid in pg_mappings.get_mapping(move_pg)):
+                    logging.debug("SKIP pg %s since it has no placed shards at all", move_pg)
                     continue
+
+                try_pg_move = PGMoveChecker(pg_mappings, move_pg)
                 osd_to_candidates = [
                     osdid
                     for osdid in try_pg_move.get_osd_candidates(osd_from)
