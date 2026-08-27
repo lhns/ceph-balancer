@@ -2480,6 +2480,13 @@ class ClusterState:
                 continue
             yield osdid
 
+    def osd_is_up(self, osdid):
+        """
+        is the given osd currently up?
+        a down osd has no pgs mapped to it, but still physically holds its data.
+        """
+        return 'up' in self.osds[osdid]['state']
+
     def _get_osd_weighted_size(self, osdid):
         """
         return the weighted OSD device size
@@ -3833,6 +3840,18 @@ class PGMappings:
                 used = self.osd_shardsize_sum_acting[osdid]
             else:
                 raise RuntimeError('invalid pgstate')
+
+            # a down osd has no pgs mapped to it (ceph remapped them away), so the shard sum
+            # is 0 - even though the device still physically holds all of its data.
+            # reporting 0% would rank it as the emptiest osd in the cluster and make it a
+            # prime movement target, so fall back to the last reported device usage.
+            if used == 0 and not self.cluster.osd_is_up(osdid):
+                device_used = self.cluster.osds[osdid].get('device_used', 0)
+                if device_used:
+                    logging.debug("osd.%s is down and has no mapped shards, "
+                                  "using its last reported device usage of %s instead of 0",
+                                  osdid, pformatsize(device_used))
+                    used = device_used
 
         else:
             raise RuntimeError(f"unknown osd usage estimator: {self.osdused_method!r}")
