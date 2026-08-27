@@ -179,6 +179,11 @@ def parse_args():
     balancep.add_argument('--destination-osds',
                           help=("only consider these osds as movement destination, separated by ',' or ' '. "
                                 'to write just to one bucket, use "$(ceph osd ls-tree bucketname)"'))
+    balancep.add_argument('--skip-down-osds', action='store_true',
+                          help=("never use a down osd as movement destination. a down osd can't accept "
+                                "backfill, and with --osdused=shardsum it appears 0%% used (it has no pgs "
+                                "in its up-set), which makes it look like an ideal - but useless - target. "
+                                "osds that are out (weight 0) are skipped in any case."))
     balancep.add_argument('--pg-choice', choices=['largest', 'median', 'auto'],
                           default='largest',
                           help=('method to select a PG move candidate on a OSD based on its size. '
@@ -2504,6 +2509,14 @@ class ClusterState:
                 continue
             yield osdid
 
+    def osd_is_up(self, osdid):
+        """
+        is the given osd currently up?
+        down osds can't accept backfill, so they are useless as movement destinations.
+        note that "out" osds (weight == 0) are already excluded by bucket_candidates.
+        """
+        return 'up' in self.osds[osdid]['state']
+
     def _get_osd_weighted_size(self, osdid):
         """
         return the weighted OSD device size
@@ -4749,6 +4762,17 @@ def balance(args, cluster):
         splitter = ',' if ',' in args.destination_osds else None
         destination_osds = [int(osdid) for osdid in args.destination_osds.split(splitter)]
 
+    # osds that are down can't accept backfill, so moving a pg there would never complete.
+    # they are also invisible to the shardsum usage estimator (a down osd has no pgs in its
+    # up-set, so it looks 0% used), which makes them look like ideal - but useless - targets.
+    skipped_down_osds = set()
+    if args.skip_down_osds:
+        skipped_down_osds = {osdid for osdid in cluster.osds if not cluster.osd_is_up(osdid)}
+        if skipped_down_osds:
+            logging.info("skipping %s down osd(s) as movement destination: %s",
+                         len(skipped_down_osds),
+                         ", ".join(f"osd.{osdid}" for osdid in sorted(skipped_down_osds)))
+
     # number of found remaps
     found_remap_count = 0
 
@@ -4843,7 +4867,8 @@ def balance(args, cluster):
                 osd_to_candidates = [
                     osdid
                     for osdid in try_pg_move.get_osd_candidates(osd_from)
-                    if destination_osds is None or osdid in destination_osds
+                    if (destination_osds is None or osdid in destination_osds)
+                    and osdid not in skipped_down_osds
                 ]
                 pool_pg_shard_count_ideal = cluster.pool_pg_shard_count_ideal(pg_pool, osd_to_candidates)
                 from_osd_pg_count_ideal = pool_pg_shard_count_ideal * cluster.get_osd_size(osd_from, adjust_full_ratio=True)
