@@ -181,9 +181,16 @@ def parse_args():
                                 'to write just to one bucket, use "$(ceph osd ls-tree bucketname)"'))
     balancep.add_argument('--skip-down-osds', action='store_true',
                           help=("never use a down osd as movement destination. a down osd can't accept "
-                                "backfill, and with --osdused=shardsum it appears 0%% used (it has no pgs "
-                                "in its up-set), which makes it look like an ideal - but useless - target. "
+                                "backfill, so a pg moved there never arrives. useful when an osd is down "
+                                "for good (dying disk, pending replacement) rather than just rebooting. "
                                 "osds that are out (weight 0) are skipped in any case."))
+    balancep.add_argument('--drain-osds',
+                          help=("empty these osds: move all their pgs elsewhere, separated by ',' or ' '. "
+                                "they are used as the only movement sources and are excluded as "
+                                "destinations. the usage and pg-count checks that would refuse to move "
+                                "onto a fuller osd are relaxed, since emptying takes priority. "
+                                "the osds must be up and in - a pg can only be moved off an osd that "
+                                "still has it in its up-set. once drained, take them out."))
     balancep.add_argument('--pg-choice', choices=['largest', 'median', 'auto'],
                           default='largest',
                           help=('method to select a PG move candidate on a OSD based on its size. '
@@ -4733,6 +4740,7 @@ def balance(args, cluster):
 
     target_constrain_usage = not args.ignore_target_usage
     target_constrain_limit = args.ensure_target_limits
+    prefilter_pgsize = not args.ignore_pgsize_toolarge
 
     # movement change tracking and logging
     analyzer = MappingAnalyzer()
@@ -4776,8 +4784,6 @@ def balance(args, cluster):
         destination_osds = [int(osdid) for osdid in args.destination_osds.split(splitter)]
 
     # osds that are down can't accept backfill, so moving a pg there would never complete.
-    # they are also invisible to the shardsum usage estimator (a down osd has no pgs in its
-    # up-set, so it looks 0% used), which makes them look like ideal - but useless - targets.
     skipped_down_osds = set()
     if args.skip_down_osds:
         skipped_down_osds = {osdid for osdid in cluster.osds if not cluster.osd_is_up(osdid)}
@@ -4785,6 +4791,41 @@ def balance(args, cluster):
             logging.info("skipping %s down osd(s) as movement destination: %s",
                          len(skipped_down_osds),
                          ", ".join(f"osd.{osdid}" for osdid in sorted(skipped_down_osds)))
+
+    # osds to empty completely - all their pgs are moved elsewhere.
+    drain_osds = set()
+    if args.drain_osds:
+        splitter = ',' if ',' in args.drain_osds else None
+        drain_osds = {int(osdid) for osdid in args.drain_osds.split(splitter)}
+
+        # a pg can only be moved off an osd that has it in its up-set.
+        # an out osd (weight 0) is not considered at all, and a down osd had its pgs
+        # remapped away by ceph already - neither can be drained through upmaps.
+        for osdid in sorted(drain_osds):
+            if cluster.osds[osdid]['weight'] == 0:
+                logging.warning("osd.%s is out (weight 0), so it holds no pgs to drain. "
+                                "to empty it with this option, set it in again first "
+                                "(ceph osd in %s), drain it, then take it out.", osdid, osdid)
+            elif not cluster.osd_is_up(osdid):
+                logging.warning("osd.%s is down - ceph already remapped its pgs away, "
+                                "so there is nothing left to drain through upmaps.", osdid)
+
+        logging.info("drain mode: emptying osd(s) %s",
+                     ", ".join(f"osd.{osdid}" for osdid in sorted(drain_osds)))
+
+        # only move pgs away from the drained osds
+        if source_osds is not None:
+            source_osds = [osdid for osdid in source_osds if osdid in drain_osds]
+        else:
+            source_osds = sorted(drain_osds)
+
+        # emptying an osd takes priority over keeping the cluster evenly filled:
+        # relax the checks that would otherwise refuse to move a pg onto an osd
+        # that ends up fuller than the drained one.
+        target_constrain_usage = False
+        prefilter_pgsize = False
+        ignore_ideal_pgcounts_src = True
+        ignore_ideal_pgcounts_dest = True
 
     # number of found remaps
     found_remap_count = 0
@@ -4882,6 +4923,7 @@ def balance(args, cluster):
                     for osdid in try_pg_move.get_osd_candidates(osd_from)
                     if (destination_osds is None or osdid in destination_osds)
                     and osdid not in skipped_down_osds
+                    and osdid not in drain_osds
                 ]
                 pool_pg_shard_count_ideal = cluster.pool_pg_shard_count_ideal(pg_pool, osd_to_candidates)
                 from_osd_pg_count_ideal = pool_pg_shard_count_ideal * cluster.get_osd_size(osd_from, adjust_full_ratio=True)
@@ -4908,7 +4950,7 @@ def balance(args, cluster):
                                   " pool=%s count %s, ideal %s",
                                   move_pg, osd_from, pg_pool, from_osd_pg_count[pg_pool], from_osd_pg_count_ideal)
 
-                if not args.ignore_pgsize_toolarge:
+                if prefilter_pgsize:
                     # pre-filter PGs to rule out those that will for sure not gain any space
 
                     pg_small_enough = False
