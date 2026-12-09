@@ -34,10 +34,13 @@ COPY placementoptimizer.py /usr/local/lib/ceph-balancer/placementoptimizer.py
 COPY container/gates.sh /usr/local/lib/ceph-balancer/gates.sh
 COPY container/cycle.sh /usr/local/bin/jj-cycle
 COPY container/runner.sh /usr/local/bin/jj-runner
-RUN chmod 0755 /usr/local/lib/ceph-balancer/gates.sh /usr/local/bin/jj-cycle /usr/local/bin/jj-runner \
+COPY container/ceph-via-mon.py /usr/local/bin/ceph
+RUN chmod 0755 /usr/local/lib/ceph-balancer/gates.sh /usr/local/bin/jj-cycle /usr/local/bin/jj-runner /usr/local/bin/ceph \
  && chmod 0644 /usr/local/lib/ceph-balancer/placementoptimizer.py \
  && echo "${PLACEMENTOPTIMIZER_SHA256}  /usr/local/lib/ceph-balancer/placementoptimizer.py" | sha256sum -c - \
  && ceph --version | tee /dev/stderr | grep -q "ceph version ${CEPH_VERSION} " \
+ && test "$(command -v ceph)" = /usr/local/bin/ceph \
+ && python3 -c "import inspect, ceph_argparse; assert \"'mon-mgr'\" in inspect.getsource(ceph_argparse.send_command)" \
  && python3 --version \
  && jq --version && /usr/bin/time --version && flock --version | head -n 1
 

@@ -7,6 +7,31 @@ printed `ceph osd pg-upmap-items` / `rm-pg-upmap-items` lines and applies them. 
 A spec template is in [balancer.example.yaml](balancer.example.yaml). The container runs as uid/gid 41167 with the
 identity from `CEPH_ARGS` (`client.balancer`, keyring `/etc/ceph/ceph.client.balancer.keyring`).
 
+## Credentials
+
+The image's `ceph` ([ceph-via-mon.py](ceph-via-mon.py), ahead of `/usr/bin/ceph` in `PATH`) sends mgr commands
+(`pg dump`, `pg stat`, `osd df`) to the mon, which proxies them to the active mgr. The upstream CLI would send them to
+the mgr directly; for that it needs the mgr map, which the mon only gives to `allow service mon r`, and that cap also
+allows `config dump` (all secrets in the mon config database). So the client has command-level mon caps only and no
+mgr caps:
+
+```sh
+ceph auth get-or-create client.balancer mon '
+  allow command "versions", allow command "health", allow command "df",
+  allow command "osd dump", allow command "osd tree", allow command "osd pool ls",
+  allow command "osd crush dump", allow command "osd crush class ls", allow command "osd crush class ls-osd",
+  allow command "pg dump", allow command "pg stat", allow command "osd df",
+  allow command "mgr stat", allow command "mgr metadata",
+  allow command "osd pg-upmap-items", allow command "osd rm-pg-upmap-items",
+  allow command "config-key ls",
+  allow command "config-key get" with key prefix osd-disk/move/,
+  allow command "config-key get" with key prefix lhns/ceph-balancer/' > /dev/null
+ceph orch client-keyring set client.balancer label:balancer --owner 41167:41167 --mode 0400
+```
+
+`config dump`, `config get`, `auth *`, `config-key get` outside the two prefixes, `orch *` and any other write are
+refused (EACCES).
+
 ## Mode (config-key)
 
 `ceph config-key get lhns/ceph-balancer/mode` (override the key with `JJ_MODE_KEY`):
