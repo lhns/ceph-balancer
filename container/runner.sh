@@ -1,6 +1,6 @@
 #!/bin/bash
 # Entrypoint (jj-runner): run jj-cycle every JJ_INTERVAL seconds, forever; a failed cycle never ends the loop.
-# `jj-runner --once` runs one cycle and exits with its code.
+# `jj-runner --once` runs one cycle and exits with its code. Any other argument (the spec passes the image) is logged.
 set -u
 JJ_INTERVAL=${JJ_INTERVAL:-21600}
 JJ_START_DELAY=${JJ_START_DELAY:-60}
@@ -28,6 +28,7 @@ if [ "${1:-}" = --once ]; then
   exit "$rc"
 fi
 
+[ -z "${1:-}" ] || log "image $1 (from the spec's extra_entrypoint_args)"
 log "interval ${JJ_INTERVAL}s, start delay ${JJ_START_DELAY}s, cycle timeout ${JJ_CYCLE_TIMEOUT}s"
 log "settings: $(env | grep -E '^JJ_' | grep -v '^JJ_CYCLE=' | sort | tr '\n' ' ')"
 bg sleep "$JJ_START_DELAY"

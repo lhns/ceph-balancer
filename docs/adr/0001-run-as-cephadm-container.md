@@ -18,9 +18,10 @@ Status: proposed
 - One image, `ghcr.io/lhns/ceph-balancer`, built by CI from this repo: CentOS Stream 9, upstream `ceph-common` pinned
   to the cluster's release, the unmodified `placementoptimizer.py` (checksum checked at build) and `container/`:
   `gates.sh` (the playbook's gates), `jj-cycle` (one cycle), `jj-runner` (the loop).
-- The spec pins the image by tag and digest. Updating the balancer means changing that line, `ceph orch apply`
-  and `ceph orch redeploy container.balancer`; that restarts only `container.balancer.*`. (cephadm does not redeploy
-  a custom container when only its image changes: its dependencies are always empty.)
+- The spec pins the image by tag and digest. Updating the balancer means changing that line and `ceph orch apply`;
+  that restarts only `container.balancer.*`. cephadm does not redeploy a custom container when only its image
+  changes, so the spec repeats the image as the entrypoint argument through a YAML alias; a changed
+  `extra_entrypoint_args` triggers the redeploy.
 - Credentials: a dedicated `client.balancer` with command-level mon caps only (read the maps, `pg dump`/`osd df`,
   `osd pg-upmap-items`, `osd rm-pg-upmap-items`, `config-key get` under two prefixes), no mgr caps.
   The image's `ceph` sends mgr commands to the mon, which proxies them to the mgr: the upstream CLI would need the mgr

@@ -6,7 +6,7 @@ service_id: balancer
 placement:
   label: balancer          # put the label on every mgr host; the runner acts only beside the active mgr
 spec:
-  image: ghcr.io/lhns/ceph-balancer:sha-XXXXXXX@sha256:<digest>   # tag plus digest; update: see README.md
+  image: &image ghcr.io/lhns/ceph-balancer:sha-XXXXXXX@sha256:<digest>   # tag@digest; an update = change this line, apply
   uid: 41167
   gid: 41167
   dirs:
@@ -25,3 +25,5 @@ extra_container_args:      # args and extra_container_args are mutually exclusiv
   - "--memory=1g"
   - "--cpus=1"
   - "--pids-limit=256"
+extra_entrypoint_args:     # the image again (YAML alias): cephadm redeploys a custom container when these change,
+  - *image                 # not when only the image does; jj-runner just logs it

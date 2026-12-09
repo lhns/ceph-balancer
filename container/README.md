@@ -35,15 +35,13 @@ refused (EACCES).
 ## Update
 
 Change the `image:` line of the spec to the new `tag@digest` (from the CI run summary), then
+`ceph orch apply -i balancer.yaml`. Only the `container.balancer.*` daemons restart.
 
-```sh
-ceph orch apply -i balancer.yaml
-ceph orch redeploy container.balancer
-```
-
-`apply` alone only stores the spec: cephadm redeploys a custom container on changed dependencies (none) or
-`extra_container_args`/`extra_entrypoint_args`, not on a changed image. `redeploy` restarts the
-`container.balancer.*` daemons with the spec's image; no other daemon restarts.
+cephadm redeploys a custom container when its dependencies (none), `extra_container_args` or
+`extra_entrypoint_args` change, not when only its image does. So the example spec repeats the image as the
+entrypoint argument through a YAML alias (`&image` / `*image`, resolved by the `ceph` CLI): one line to change, and
+the changed argument triggers the redeploy. `jj-runner` only logs it. Without the alias, follow `apply` with
+`ceph orch redeploy container.balancer`.
 
 ## Mode (config-key)
 
