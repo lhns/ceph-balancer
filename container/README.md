@@ -32,6 +32,19 @@ ceph orch client-keyring set client.balancer label:balancer --owner 41167:41167 
 `config dump`, `config get`, `auth *`, `config-key get` outside the two prefixes, `orch *` and any other write are
 refused (EACCES).
 
+## Update
+
+Change the `image:` line of the spec to the new `tag@digest` (from the CI run summary), then
+
+```sh
+ceph orch apply -i balancer.yaml
+ceph orch redeploy container.balancer
+```
+
+`apply` alone only stores the spec: cephadm redeploys a custom container on changed dependencies (none) or
+`extra_container_args`/`extra_entrypoint_args`, not on a changed image. `redeploy` restarts the
+`container.balancer.*` daemons with the spec's image; no other daemon restarts.
+
 ## Mode (config-key)
 
 `ceph config-key get lhns/ceph-balancer/mode` (override the key with `JJ_MODE_KEY`):

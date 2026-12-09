@@ -6,7 +6,7 @@ service_id: balancer
 placement:
   label: balancer          # put the label on every mgr host; the runner acts only beside the active mgr
 spec:
-  image: ghcr.io/lhns/ceph-balancer:sha-XXXXXXX@sha256:<digest>   # tag plus digest; an update = change this line and re-apply
+  image: ghcr.io/lhns/ceph-balancer:sha-XXXXXXX@sha256:<digest>   # tag plus digest; update: see README.md
   uid: 41167
   gid: 41167
   dirs:
