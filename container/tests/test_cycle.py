@@ -27,8 +27,10 @@ class Cycle(Base):
         self.write("%s/%s" % (self.fake, MODE_FILE), value)
 
     def cycle(self, **extra):
-        env = self.env(JJ_SCRIPT=self.stub, JJ_STATE_DIR=self.state, JJ_HOST="host1", STUB_DIR=self.fake,
-                       JJ_GATES=CONTAINER.replace("\\", "/") + "/gates.sh", **extra)
+        settings = dict(JJ_SCRIPT=self.stub, JJ_STATE_DIR=self.state, JJ_HOST="host1", STUB_DIR=self.fake,
+                        JJ_GATES=CONTAINER.replace("\\", "/") + "/gates.sh")
+        settings.update(extra)
+        env = self.env(**settings)
         return self.run_bash([CYCLE], env)
 
     def writes(self):
