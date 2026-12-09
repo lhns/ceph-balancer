@@ -1,7 +1,6 @@
 # cephadm spec for the balancer: ceph orch apply -i balancer.example.yaml
-# Needs client.balancer with the caps in README.md, its keyring in /etc/ceph/ceph.client.balancer.keyring on every
-# labeled host,
-# owner 41167, mode 0400 (the container runs as uid 41167 and /etc/ceph is mounted read-only).
+# Needs client.balancer with the caps in README.md and its keyring in /etc/ceph/ceph.client.balancer.keyring on every
+# labeled host, owner 41167, mode 0400 (the container runs as uid 41167 and /etc/ceph is mounted read-only).
 service_type: container
 service_id: balancer
 placement:

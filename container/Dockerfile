@@ -44,7 +44,10 @@ RUN chmod 0755 /usr/local/lib/ceph-balancer/gates.sh /usr/local/bin/jj-cycle /us
  && python3 --version \
  && jq --version && /usr/bin/time --version && flock --version | head -n 1
 
+# fixed hash seed: the balancer breaks ties in the iteration order of string sets, so without it every run on the
+# same state picks a different (equally valid) plan, and a manual run can't reproduce a cycle
 ENV HOME=/tmp \
+    PYTHONHASHSEED=0 \
     CEPH_ARGS="--name client.balancer --keyring /etc/ceph/ceph.client.balancer.keyring"
 USER 41167:41167
 ENTRYPOINT ["/usr/local/bin/jj-runner"]
