@@ -6,25 +6,24 @@
 set -euo pipefail
 JJ_MAX_PENDING=${JJ_MAX_PENDING:-50}
 [[ $JJ_MAX_PENDING =~ ^[0-9]+$ ]] || { echo "JJ_MAX_PENDING must be an integer >= 0, got '$JJ_MAX_PENDING'" >&2; exit 1; }
-ceph_cli() { ceph "$@"; }
 skip() { echo "skipped: $1"; exit 0; }
 # an osd-disk move between its stop and its end: the ticket (config-key osd-disk/move/osd.N) carries pause.balance.
 # The move waits for all PGs to be clean and pins cluster-wide; upmaps added meanwhile would be undone by its pin.
-keys=$(ceph_cli config-key ls | jq -r '.[] | select(startswith("osd-disk/move/"))')
+keys=$(ceph config-key ls | jq -r '.[] | select(startswith("osd-disk/move/"))')
 for key in $keys; do
-  t=$(ceph_cli config-key get "$key" 2> /dev/null) || continue  # removed since the listing
+  t=$(ceph config-key get "$key" 2> /dev/null) || continue  # removed since the listing
   p=$(jq -r '.pause.balance // false' <<< "$t" 2> /dev/null) || p=true  # an unreadable ticket: stay out of the way
   [ "$p" != true ] || skip "osd-disk move in progress ($key, phase $(jq -r '.phase? // "?"' <<< "$t" 2> /dev/null || echo '?'))"
 done
 # pg stat: the by-state list is under pg_summary on current releases, at the top level on older ones
-pg_states=$(ceph_cli pg stat -f json | jq -c '(.pg_summary // .).num_pg_by_state')
+pg_states=$(ceph pg stat -f json | jq -c '(.pg_summary // .).num_pg_by_state')
 # PGs with a state (the name is the states joined by +) matching the regex $1
 count_pgs() { jq --arg re "$1" '[.[] | select(.name | split("+") | any(test($re))) | .num] | add // 0' <<< "$pg_states"; }
 n=$(count_pgs '^(peering|activating|down|incomplete|stale|unknown|peered|premerge)$')
 [ "$n" -eq 0 ] || skip "$n PGs peering, activating, down, incomplete, stale, unknown, peered or premerge"
-n=$(ceph_cli osd tree down -f json | jq '[.nodes[] | select(.type == "osd")] | length')
+n=$(ceph osd tree down -f json | jq '[.nodes[] | select(.type == "osd")] | length')
 [ "$n" -eq 0 ] || skip "$n OSDs down"
-dump=$(ceph_cli osd dump -f json)
+dump=$(ceph osd dump -f json)
 n=$(jq '[(.crush_node_flags // {}) | to_entries[] | select(.value | length > 0)] | length' <<< "$dump")
 [ "$n" -eq 0 ] || skip "$n crush nodes carry noout or another node flag (host maintenance)"
 # cluster-wide flags that pause data movement; the global noout is not among them

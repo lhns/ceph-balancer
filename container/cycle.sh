@@ -101,9 +101,9 @@ if [ -x /usr/bin/time ]; then cmd+=(/usr/bin/time -f 'balance: %e s wall, %U s u
 cmd+=(python3 "$JJ_SCRIPT" -v balance --max-pg-moves "$JJ_MAX_PG_MOVES" --max-move-attempts="$JJ_MAX_MOVE_ATTEMPTS"
   --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge --skip-down-osds)
 [ -z "$only_poolid" ] || cmd+=(--only-poolid "$only_poolid")
-# JJ_EXTRA_ARGS is split into words on purpose, as in the playbook
-# shellcheck disable=SC2206
-cmd+=($JJ_EXTRA_ARGS)
+# JJ_EXTRA_ARGS is split into words on purpose, as in the playbook (read -a: no glob expansion)
+read -ra extra <<< "$JJ_EXTRA_ARGS"
+cmd+=("${extra[@]}")
 log "balancing, output in $base.upmaps and $base.log"
 rc=0
 "${cmd[@]}" > "$base.upmaps" 2> "$base.log" || rc=$?

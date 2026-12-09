@@ -39,7 +39,7 @@ Change the `image:` line of the spec to the new `tag@digest` (from the CI run su
 
 cephadm redeploys a custom container when its dependencies (none), `extra_container_args` or
 `extra_entrypoint_args` change, not when only its image does. So the example spec repeats the image as the
-entrypoint argument through a YAML alias (`&image` / `*image`, resolved by the `ceph` CLI): one line to change, and
+entrypoint argument through a YAML alias (`&image` / `*image`, resolved by the YAML parser of `ceph orch apply`): one line to change, and
 the changed argument triggers the redeploy. `jj-runner` only logs it. Without the alias, follow `apply` with
 `ceph orch redeploy container.balancer`.
 

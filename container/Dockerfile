@@ -20,7 +20,7 @@ RUN dnf install -y dnf-plugins-core epel-release \
       'gpgkey=https://download.ceph.com/keys/release.asc' \
       > /etc/yum.repos.d/ceph.repo \
  && dnf install -y --setopt=install_weak_deps=False \
-      "ceph-common-2:${CEPH_VERSION}-0.el9" jq time util-linux procps-ng \
+      "ceph-common-2:${CEPH_VERSION}-0.el9" jq time util-linux \
  && dnf clean all \
  && rm -rf /var/cache/dnf
 
