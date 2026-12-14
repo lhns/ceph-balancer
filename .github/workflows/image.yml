@@ -55,11 +55,17 @@ jobs:
         run: |
           img=ghcr.io/lhns/ceph-balancer:sha-$(echo "$GITHUB_SHA" | cut -c1-7)
           if [ "${{ github.event_name }}" != pull_request ]; then docker pull "$img"; else img=$(echo "${{ steps.meta.outputs.tags }}" | head -n 1); fi
-          docker run --rm --entrypoint ceph "$img" --version
+          docker run --rm --entrypoint ceph "$img" --version | tee /dev/stderr | grep -q 'ceph version 20\.2\.5 '
+          test "$(docker run --rm --entrypoint sh "$img" -c 'command -v ceph')" = /usr/local/bin/ceph
+          # the CLI wrapper reaches the upstream script and its mon-mgr patch point
+          docker run --rm --entrypoint python3 "$img" -c "import inspect, ceph_argparse; assert \"'mon-mgr'\" in inspect.getsource(ceph_argparse.send_command)"
           docker run --rm --entrypoint python3 "$img" /usr/local/lib/ceph-balancer/placementoptimizer.py --help > /dev/null
+          docker run --rm --entrypoint sh "$img" -c 'jq --version && flock --version | head -n 1 && timeout --version | head -n 1'
+          # placementoptimizer.py is the file this repo pins; PYTHONHASHSEED is fixed
+          echo "bc7be31da57bed90672c37ba7e1db2f9a387a4446447a28766097fa89d2941ae  placementoptimizer.py" | sha256sum -c -
+          test "$(docker run --rm --entrypoint python3 "$img" -c 'import os; print(os.environ["PYTHONHASHSEED"])')" = 0
           test "$(docker run --rm --entrypoint id "$img" -u)" = 41167
           docker image inspect "$img" --format 'image size: {{.Size}} bytes'
-          docker run --rm --entrypoint rpm "$img" -q ceph-common
       - name: Summary
         if: github.event_name != 'pull_request'
         run: |

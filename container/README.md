@@ -3,7 +3,7 @@
 Runs the unmodified `placementoptimizer.py` of this repo as a cephadm custom container (`service_type: container`):
 every `JJ_INTERVAL` seconds one cycle checks the mode, the leader and the cluster gates, balances, validates the
 printed `ceph osd pg-upmap-items` / `rm-pg-upmap-items` lines and applies them. The image is
-`ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it contains ceph-common 20.2.5.
+`ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it is based on our ceph-nix image (Ceph 20.2.5), pinned by digest.
 A spec template is in [balancer.example.yaml](balancer.example.yaml). The container runs as uid/gid 41167 with the
 identity from `CEPH_ARGS` (`client.balancer`, keyring `/etc/ceph/ceph.client.balancer.keyring`).
 
