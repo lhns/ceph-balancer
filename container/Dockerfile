@@ -1,9 +1,14 @@
 # Build from the repo root: docker build -f container/Dockerfile .
-# Based on our own ceph-nix image (Nix-built Ceph 20.2.5 with python3, jq, flock, coreutils), pinned by digest (ceph-nix
-# v20.2.5-8). Not on an upstream Ceph image or EPEL: it is the Ceph image that runs on every host, including the
+# Based on our own ceph-nix image (Nix-built Ceph with python3, jq, flock, coreutils), one per maintained track, each pinned
+# by digest (Tentacle: ceph-nix v20.2.5-11, Umbrella: v21.2.0-10), selected with --build-arg TRACK=tentacle|umbrella
+# (default tentacle, so a plain build is the Tentacle image). Not on an upstream Ceph image or EPEL: it is the Ceph image that runs on every host, including the
 # pre-AVX2 CPUs, and a dnf install of ceph-common 20.2.5 from EPEL broke on 2026-12-14 (thrift 0.25 rebuild). There is no
 # package manager in it, so the build has no RUN step: files are copied in, the user is numeric.
-FROM ghcr.io/lhns/ceph-nix@sha256:8d0f16f7fa0f9c80a58bee31e4d492c9cc8739721824f30d147d35d32f09ad51
+FROM ghcr.io/lhns/ceph-nix@sha256:2c770a489fcff401946a9708e7ffe65c1b9a50622b5fa3359ccd757fa7a1ee93 AS base-tentacle
+FROM ghcr.io/lhns/ceph-nix@sha256:1c817576943503d0ee5f8a87c5dffca92121a561f496b6ccee6158ab2fa5d25f AS base-umbrella
+
+ARG TRACK=tentacle
+FROM base-${TRACK}
 
 LABEL org.opencontainers.image.source="https://github.com/lhns/ceph-balancer" \
       org.opencontainers.image.description="JJ ceph-balancer (placementoptimizer.py) with a gated apply loop, for a cephadm custom container" \

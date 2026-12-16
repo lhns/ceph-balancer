@@ -3,9 +3,22 @@
 Runs the unmodified `placementoptimizer.py` of this repo as a cephadm custom container (`service_type: container`):
 every `JJ_INTERVAL` seconds one cycle checks the mode, the leader and the cluster gates, balances, validates the
 printed `ceph osd pg-upmap-items` / `rm-pg-upmap-items` lines and applies them. The image is
-`ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it is based on our ceph-nix image (Ceph 20.2.5), pinned by digest.
+`ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it is based on our ceph-nix image, pinned by digest, in two variants (see Tracks and tags).
 A spec template is in [balancer.example.yaml](balancer.example.yaml). The container runs as uid/gid 41167 with the
 identity from `CEPH_ARGS` (`client.balancer`, keyring `/etc/ceph/ceph.client.balancer.keyring`).
+
+## Tracks and tags
+
+One image per maintained ceph-nix track, built from the same commit (ADR 0002):
+
+| variant | base (pinned by digest in [Dockerfile](Dockerfile)) | Ceph | tags |
+|---|---|---|---|
+| Tentacle | `ghcr.io/lhns/ceph-nix` v20.2.5-11 | 20.2.5 | `sha-<commit>`, `sha-<commit>-tentacle`, branch `master`, `master-tentacle`, release `vX`, `vX-tentacle` |
+| Umbrella | `ghcr.io/lhns/ceph-nix` v21.2.0-10 | 21.2.0 | `sha-<commit>-umbrella`, `master-umbrella`, `vX-umbrella` |
+
+The tags without a suffix always mean Tentacle (the deployed specs use them); pin a spec by the `tag@digest` of the CI run
+summary. The smoke test runs on both, with the expected Ceph version per track. Build locally with
+`docker build -f container/Dockerfile .` (Tentacle) or `--build-arg TRACK=umbrella`.
 
 ## Credentials
 

@@ -22,6 +22,16 @@ jobs:
   image:
     needs: test
     runs-on: ubuntu-latest
+    # One image per ceph-nix track. The unsuffixed tags are the Tentacle image (what the deployed specs use); every tag
+    # also exists with the suffix -tentacle and -umbrella.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - track: tentacle
+            ceph: 20.2.5
+          - track: umbrella
+            ceph: 21.2.0
     permissions:
       contents: read
       packages: write
@@ -39,23 +49,27 @@ jobs:
         with:
           images: ghcr.io/lhns/ceph-balancer
           tags: |
-            type=sha,format=short,prefix=sha-
-            type=ref,event=branch
-            type=ref,event=tag
+            type=sha,format=short,prefix=sha-,suffix=-${{ matrix.track }}
+            type=ref,event=branch,suffix=-${{ matrix.track }}
+            type=ref,event=tag,suffix=-${{ matrix.track }}
+            type=sha,format=short,prefix=sha-,enable=${{ matrix.track == 'tentacle' }}
+            type=ref,event=branch,enable=${{ matrix.track == 'tentacle' }}
+            type=ref,event=tag,enable=${{ matrix.track == 'tentacle' }}
       - id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: container/Dockerfile
+          build-args: TRACK=${{ matrix.track }}
           push: ${{ github.event_name != 'pull_request' }}
           load: ${{ github.event_name == 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       - name: Smoke test
         run: |
-          img=ghcr.io/lhns/ceph-balancer:sha-$(echo "$GITHUB_SHA" | cut -c1-7)
+          img=ghcr.io/lhns/ceph-balancer:sha-$(echo "$GITHUB_SHA" | cut -c1-7)-${{ matrix.track }}
           if [ "${{ github.event_name }}" != pull_request ]; then docker pull "$img"; else img=$(echo "${{ steps.meta.outputs.tags }}" | head -n 1); fi
-          docker run --rm --entrypoint ceph "$img" --version | tee /dev/stderr | grep -q 'ceph version 20\.2\.5 '
+          docker run --rm --entrypoint ceph "$img" --version | tee /dev/stderr | grep -q 'ceph version ${{ matrix.ceph }} '
           test "$(docker run --rm --entrypoint sh "$img" -c 'command -v ceph')" = /usr/local/bin/ceph
           # the CLI wrapper reaches the upstream script and its mon-mgr patch point
           docker run --rm --entrypoint python3 "$img" -c "import inspect, ceph_argparse; assert \"'mon-mgr'\" in inspect.getsource(ceph_argparse.send_command)"
@@ -70,7 +84,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           {
-            echo "Image: \`ghcr.io/lhns/ceph-balancer:sha-$(echo "$GITHUB_SHA" | cut -c1-7)@${{ steps.build.outputs.digest }}\`"
+            echo "Image (${{ matrix.track }}): \`ghcr.io/lhns/ceph-balancer:sha-$(echo "$GITHUB_SHA" | cut -c1-7)-${{ matrix.track }}@${{ steps.build.outputs.digest }}\`"
             echo
             echo "Tags: ${{ steps.meta.outputs.tags }}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
