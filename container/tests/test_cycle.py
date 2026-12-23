@@ -71,7 +71,8 @@ class Cycle(Base):
         self.assertEqual(a[1:3], ["balance", "--max-pg-moves"])
         self.assertIn("500", a)
         self.assertIn("--max-move-attempts=100", a)
-        self.assertEqual(a[-1], "--skip-down-osds")
+        self.assertEqual(a[-1], "--ignore-pgsize-toolarge")
+        self.assertNotIn("--skip-down-osds", a)  # the gates cover down OSDs
         self.assertNotIn("--only-poolid", a)
         self.assertFalse([x for x in a if "\\" in x])  # a stray backslash would reach the balancer
 
