@@ -8,6 +8,15 @@ CYCLE_TIMEOUT=5400  # seconds before a whole cycle is killed
 JJ_CYCLE=${JJ_CYCLE:-/usr/local/bin/jj-cycle}
 
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) runner: $*"; }
+
+# Every JJ_* setting the scripts read (runner.sh, cycle.sh, gates.sh). jj-cycle always runs under this entrypoint, so the
+# check lives only here. A removed setting still in a spec would otherwise be ignored without a word.
+known=" JJ_INTERVAL JJ_CYCLE JJ_MAX_PG_MOVES JJ_MAX_MOVE_ATTEMPTS JJ_MAX_PENDING JJ_STATE_DIR JJ_HOSTNAME_FILE JJ_LEADER JJ_SCRIPT JJ_GATES "
+unknown=
+while IFS= read -r name; do
+  case "$known" in *" $name "*) ;; *) unknown="$unknown $name" ;; esac
+done < <(compgen -e | grep '^JJ_')
+[ -z "$unknown" ] || { log "unknown setting(s):$unknown (removed or misspelled; see container/README.md)"; exit 1; }
 [[ $JJ_INTERVAL =~ ^[0-9]+$ ]] || { log "JJ_INTERVAL must be an integer, got '$JJ_INTERVAL'"; exit 1; }
 
 child=
