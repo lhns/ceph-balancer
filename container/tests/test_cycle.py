@@ -22,12 +22,14 @@ class Cycle(Base):
         self.write(self.stub, STUB_SCRIPT)
         self.load(canned())
         self.write(self.fake + "/stub_out.txt", UPMAPS)
+        self.hostname = self.root + "/hostname"
+        self.write(self.hostname, "host1\n")
 
     def set_mode(self, value):
         self.write("%s/%s" % (self.fake, MODE_FILE), value)
 
     def cycle(self, **extra):
-        settings = dict(JJ_SCRIPT=self.stub, JJ_STATE_DIR=self.state, JJ_HOST="host1", STUB_DIR=self.fake,
+        settings = dict(JJ_SCRIPT=self.stub, JJ_STATE_DIR=self.state, JJ_HOSTNAME_FILE=self.hostname, STUB_DIR=self.fake,
                         JJ_GATES=CONTAINER.replace("\\", "/") + "/gates.sh")
         settings.update(extra)
         env = self.env(**settings)
@@ -76,12 +78,12 @@ class Cycle(Base):
         self.assertNotIn("--only-poolid", a)
         self.assertFalse([x for x in a if "\\" in x])  # a stray backslash would reach the balancer
 
-    def test_extra_args_follow_only_poolid(self):
+    def test_only_poolid_comes_from_the_gates(self):
         dump = {"flags": "", "pools": [pool(1, "rbd"), pool(5, "merging", pg_num=41, target=32), pool(10, "cephfs")]}
         self.load(canned(osd_dump=dump))
-        self.cycle(JJ_EXTRA_ARGS="--osdfrom fullest", JJ_MAX_PG_MOVES="7")
+        self.cycle(JJ_MAX_PG_MOVES="7")
         a = self.argv()
-        self.assertEqual(a[-4:], ["--only-poolid", "1,10", "--osdfrom", "fullest"])
+        self.assertEqual(a[-2:], ["--only-poolid", "1,10"])
         self.assertIn("7", a)
         self.assertEqual(a.count("--only-poolid"), 1)
 
@@ -104,7 +106,8 @@ class Cycle(Base):
 
     def test_not_leader_is_skipped(self):
         self.set_mode("apply")
-        p = self.cycle(JJ_HOST="other.example.org")
+        self.write(self.hostname, "other.example.org\n")
+        p = self.cycle()
         self.assertEqual(p.returncode, 0)
         self.assertIn("skipped: not the leader (active mgr a runs on host1, this is other)", p.stdout)
         self.assertIsNone(self.argv())
@@ -117,16 +120,23 @@ class Cycle(Base):
         self.assertIn("skipped: no active mgr", p.stdout)
 
     def test_leader_always_bypasses_the_check(self):
-        p = self.cycle(JJ_HOST="other", JJ_LEADER="always")
+        self.write(self.hostname, "other\n")
+        p = self.cycle(JJ_LEADER="always")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("mgr", self.calls())
         self.assertIsNotNone(self.argv())
 
     def test_host_comes_from_the_file(self):
-        self.write(self.root + "/hostname", "host1.lan\n")
-        p = self.cycle(JJ_HOST="", JJ_HOSTNAME_FILE=self.root + "/hostname")
+        self.write(self.hostname, "host1.lan\n")  # the short name counts
+        p = self.cycle()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIsNotNone(self.argv())
+
+    def test_unreadable_hostname_file_fails(self):
+        p = self.cycle(JJ_HOSTNAME_FILE=self.root + "/missing")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("cannot read", p.stdout)
+        self.assertIsNone(self.argv())
 
     def test_closed_gate_does_not_run_the_balancer(self):
         self.set_mode("apply")
@@ -279,7 +289,7 @@ cat "$d/$n"
 
     def test_invalid_settings_fail(self):
         for var, value in (("JJ_MAX_PG_MOVES", "0"), ("JJ_MAX_MOVE_ATTEMPTS", "x"), ("JJ_MAX_PENDING", "-1"),
-                           ("JJ_BALANCE_TIMEOUT", "x"), ("JJ_LEADER", "maybe")):
+                           ("JJ_LEADER", "maybe")):
             p = self.cycle(**{var: value})
             self.assertNotEqual(p.returncode, 0, var)
             self.assertIn(var, p.stdout)
@@ -287,15 +297,16 @@ cat "$d/$n"
     def test_prune_keeps_the_newest_runs(self):
         d = self.state + "/runs"
         os.makedirs(d)
-        for i in range(1, 6):
+        for i in range(1, 204):  # 203 old runs, the cycle adds one: the newest 200 stay
             for ext in ("upmaps", "log", "time"):
-                self.write("%s/2020010%dT000000Z.%s" % (d, i, ext), "x")
+                self.write("%s/2020%04dT000000Z.%s" % (d, i, ext), "x")
         self.write(d + "/notes.txt", "keep")
-        p = self.cycle(JJ_KEEP_RUNS="3")
+        p = self.cycle()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         stamps = sorted({f.split(".")[0] for f in self.runs() if f[0].isdigit()})
-        self.assertEqual(len(stamps), 3)
-        self.assertEqual(stamps[:2], ["20200104T000000Z", "20200105T000000Z"])
+        self.assertEqual(len(stamps), 200)
+        self.assertEqual(stamps[0], "20200005T000000Z")
+        self.assertEqual(self.read(d + "/20200004T000000Z.log"), "")
         self.assertIn("notes.txt", self.runs())
 
     @unittest.skipUnless(shutil.which("flock"), "needs flock")
