@@ -1,6 +1,6 @@
 # ceph-balancer container
 
-Runs the unmodified `placementoptimizer.py` of this repo as a cephadm custom container (`service_type: container`):
+Runs this repo's `placementoptimizer.py` (a fork of upstream at 7cdae483, see Changes to the optimizer below) as a cephadm custom container (`service_type: container`):
 every `JJ_INTERVAL` seconds one cycle checks the mode, the leader and the cluster gates, balances, validates the
 printed `ceph osd pg-upmap-items` / `rm-pg-upmap-items` lines and applies them. The image is
 `ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it is based on our ceph-nix image, pinned by digest, in two variants (see Tracks and tags).
@@ -91,6 +91,18 @@ Fixed, not settable: the first cycle starts 60 s after the start, a cycle is kil
 `jj-runner --once` runs one cycle and exits with its exit code. The container log (`podman logs`, journald) has one
 UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the commands), `.log` (the balancer's
 `-v` output) and `.time` (wall time, peak memory) to the `runs` directory, which the spec keeps under the daemon directory.
+
+## Changes to the optimizer
+
+`placementoptimizer.py` is upstream at 7cdae483 plus these changes (about 215 lines added, 25 removed; `git diff 7cdae483 master -- placementoptimizer.py`). CI pins its checksum.
+
+- `--skip-down-osds` (no down OSD as destination) and `--drain-osds` (empty the given OSDs); a down OSD no longer counts as 0% used under `--osdused shardsum`.
+- Crash fixes: `moves_from_up_acting` pads the shorter side when the acting set is wider than the up set; the empty incoming PG no longer raises `UnboundLocalError`; a negative estimate of already transferred objects is clamped to 0; `undo-remapped` used the wrong option names.
+- Undersized PGs of replicated pools are balanced (the up set is padded to the pool size); PGs with a full `pg_upmap` are not moved; no `pg-upmap-items` identical to the cluster's is emitted.
+- Shard sizes of compressed pools are scaled to their size on disk.
+- `show --osds` skips OSDs without stats; `undo-remapped` now honors its `--only-on-osds` option.
+
+The retry when the osdmap changes while gathering is in `cycle.sh`, not in the optimizer.
 
 ## Tests
 

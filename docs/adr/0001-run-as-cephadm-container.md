@@ -16,7 +16,8 @@ Status: proposed
 
 ## Decision
 - One image, `ghcr.io/lhns/ceph-balancer`, built by CI from this repo: CentOS Stream 9, upstream `ceph-common` pinned
-  to the cluster's release, the unmodified `placementoptimizer.py` (checksum checked at build) and `container/`:
+  to the cluster's release, this repo's `placementoptimizer.py`, a fork of upstream at 7cdae483 with a few fixes and options (list in
+  `container/README.md`; checksum checked at build) and `container/`:
   `gates.sh` (the playbook's gates), `jj-cycle` (one cycle), `jj-runner` (the loop).
 - The spec pins the image by tag and digest. Updating the balancer means changing that line and `ceph orch apply`;
   that restarts only `container.balancer.*`. cephadm does not redeploy a custom container when only its image
