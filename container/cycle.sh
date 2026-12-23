@@ -112,6 +112,7 @@ cmd+=("${extra[@]}")
 log "balancing, output in $base.upmaps and $base.log"
 # While PGs move the osdmap changes constantly and the gathering of a consistent state ("safe gather") can fail with
 # this error. A new attempt gathers again; the script never runs unsafe. Any other failure ends the cycle.
+# the vendored placementoptimizer.py must contain this text: container/tests/test_retry_contract.py
 epoch_err='Cluster osdmap epoch changed during information gathering'
 for attempt in 1 2 3 4 5; do
   rc=0
