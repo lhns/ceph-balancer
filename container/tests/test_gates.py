@@ -35,14 +35,6 @@ class Gates(Base):
         lines = self.gate(canned(osd_dump=dump))
         self.assertRegex(lines[-1], r"^skipped: all pools change pg_num or pgp_num")
 
-    def test_changing_pool_and_only_pool_in_extra_args_is_skipped(self):
-        dump = {"flags": "", "pools": [pool(1, "rbd"), pool(5, "merging", pg_num=41, target=32)]}
-        for extra in ("--only-pool rbd", "-x --only-poolid 1"):
-            lines = self.gate(canned(osd_dump=dump), JJ_EXTRA_ARGS=extra)
-            self.assertRegex(lines[-1], r"^skipped: .*merging \(5\).*--only-pool")
-        # no changing pool: the argument is the owner's business
-        self.assertEqual(self.gate(canned(), JJ_EXTRA_ARGS="--only-pool rbd"), ["ok"])
-
     def test_merge_in_flight_is_skipped(self):
         dump = {"flags": "", "pools": [pool(1, "rbd"), pool(5, "merging", pg_num=41, target=32, pending=40)]}
         self.assertEqual(self.gate(canned(osd_dump=dump)), ["skipped: PG merge in flight in pool merging"])
@@ -86,7 +78,6 @@ class Gates(Base):
         self.assertRegex(self.gate(canned(pg_stat=moving), JJ_MAX_PENDING="9")[-1], r"^skipped: 10 PGs moving, more than 9")
         degraded = {"pg_summary": {"num_pg_by_state": [{"name": "active+undersized+degraded", "num": 3}]}}
         self.assertRegex(self.gate(canned(pg_stat=degraded))[-1], r"^skipped: 3 PGs degraded or undersized")
-        self.assertEqual(self.gate(canned(pg_stat=degraded), JJ_ALLOW_DEGRADED="true"), ["ok"])
 
     def test_flags_down_osds_and_node_flags(self):
         for flag in ("norebalance", "nobackfill", "norecover"):

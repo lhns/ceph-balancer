@@ -2,7 +2,7 @@
 # Cluster gates of the balancer cycle, ported from the Ansible playbook's "cluster gates" task.
 # Prints "ok", "ok, not balanced because ...: <pools>" or "skipped: <reason>" as the last line; before it
 # optionally "only-poolid=<ids>". Exit 0 for ok and skipped; nonzero when a ceph command fails.
-# Env: JJ_MAX_PENDING (default 50), JJ_ALLOW_DEGRADED (default false), JJ_EXTRA_ARGS.
+# Env: JJ_MAX_PENDING (default 50).
 set -euo pipefail
 JJ_MAX_PENDING=${JJ_MAX_PENDING:-50}
 [[ $JJ_MAX_PENDING =~ ^[0-9]+$ ]] || { echo "JJ_MAX_PENDING must be an integer >= 0, got '$JJ_MAX_PENDING'" >&2; exit 1; }
@@ -37,19 +37,14 @@ done
 # a merge in flight: the mgr has set pg_num_pending, the OSDs have not finished
 n=$(jq -r '[.pools[] | select((.pg_num_pending // .pg_num) != .pg_num) | .pool_name] | join(", ")' <<< "$dump")
 [ -z "$n" ] || skip "PG merge in flight in pool $n"
-if [ "${JJ_ALLOW_DEGRADED:-false}" != true ]; then
-  n=$(count_pgs '^(degraded|undersized)$')
-  [ "$n" -eq 0 ] || skip "$n PGs degraded or undersized"
-fi
+n=$(count_pgs '^(degraded|undersized)$')
+[ "$n" -eq 0 ] || skip "$n PGs degraded or undersized"
 n=$(count_pgs '^(backfilling|backfill_wait|recovering|recovery_wait)$')
 [ "$n" -le "$JJ_MAX_PENDING" ] || skip "$n PGs moving, more than $JJ_MAX_PENDING"
 # pools that change pg_num or pgp_num are left out; the id list of the others goes first, the last line says ok
 defs='def changing: ((.pg_num_target // .pg_num) != .pg_num) or ((.pg_placement_num_target // .pg_placement_num) != .pg_placement_num);'
 changing=$(jq -r "$defs"' [.pools[] | select(changing) | "\(.pool_name) (\(.pool))"] | join(", ")' <<< "$dump")
 if [ -n "$changing" ]; then
-  case "${JJ_EXTRA_ARGS:-}" in
-    *--only-pool*) skip "pools change pg_num or pgp_num ($changing) and JJ_EXTRA_ARGS has --only-pool, which would override the exclusion" ;;
-  esac
   ids=$(jq -r "$defs"' [.pools[] | select(changing | not) | .pool] | sort | join(",")' <<< "$dump")
   [ -n "$ids" ] || skip "all pools change pg_num or pgp_num ($changing)"
   echo "only-poolid=$ids"
