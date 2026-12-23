@@ -89,11 +89,16 @@ if [ "$rc" -eq 1 ]; then log "skipped: $LEADER_WHY"; exit 0; fi
 mode0=$MODE
 log "mode $MODE"
 
-gates=$("$JJ_GATES") || die "cluster gates failed"
-grep -v '^only-poolid=' <<< "$gates" | while IFS= read -r l; do log "gates: $l"; done || true
-last=$(tail -n 1 <<< "$gates")
+# runs the gates; sets last (their last line) and only_poolid (the pools to balance, empty for all)
+run_gates() {
+  local gates
+  gates=$("$JJ_GATES") || die "cluster gates failed"
+  grep -v '^only-poolid=' <<< "$gates" | while IFS= read -r l; do log "gates: $l"; done || true
+  last=$(tail -n 1 <<< "$gates")
+  only_poolid=$(grep '^only-poolid=' <<< "$gates" | head -n 1 | sed 's/^only-poolid=//' || true)
+}
+run_gates
 [[ $last == ok* ]] || exit 0
-only_poolid=$(grep '^only-poolid=' <<< "$gates" | head -n 1 | sed 's/^only-poolid=//' || true)
 
 base="$runs/$(date -u +%Y%m%dT%H%M%SZ)"
 cmd=(timeout "$JJ_BALANCE_TIMEOUT")
@@ -136,6 +141,14 @@ if [ "$MODE" != apply ]; then
 elif [ "$rc" -eq 1 ]; then why="$LEADER_WHY"; fi
 if [ "$MODE" != apply ] || [ "$rc" -ne 0 ]; then
   log "dry run: $total upmap commands not applied ($base.upmaps)${why:+ ($why)}"
+  exit 0
+fi
+# the gates again: the run can take long, and the plan is valid only for the pools and the state it was made for
+planned_pools=$only_poolid
+run_gates
+if [[ $last != ok* ]]; then log "not applied: gates now say: $last"; exit 0; fi
+if [ "$only_poolid" != "$planned_pools" ]; then
+  log "not applied: the pool set changed during the run (was '${planned_pools:-all}', now '${only_poolid:-all}')"
   exit 0
 fi
 n=0
