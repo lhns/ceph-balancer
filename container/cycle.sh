@@ -103,8 +103,9 @@ run_gates
 base="$runs/$(date -u +%Y%m%dT%H%M%SZ)"
 cmd=(timeout "$JJ_BALANCE_TIMEOUT")
 if [ -x /usr/bin/time ]; then cmd+=(/usr/bin/time -f 'balance: %e s wall, %U s user, peak RSS %M KiB' -o "$base.time"); fi
+# no --skip-down-osds: the gates skip the cycle while an OSD is down, before the run and again before applying
 cmd+=(python3 "$JJ_SCRIPT" -v balance --max-pg-moves "$JJ_MAX_PG_MOVES" --max-move-attempts="$JJ_MAX_MOVE_ATTEMPTS"
-  --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge --skip-down-osds)
+  --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge)
 [ -z "$only_poolid" ] || cmd+=(--only-poolid "$only_poolid")
 # JJ_EXTRA_ARGS is split into words on purpose, as in the playbook (read -a: no glob expansion)
 read -ra extra <<< "$JJ_EXTRA_ARGS"
