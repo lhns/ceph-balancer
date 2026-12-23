@@ -104,7 +104,7 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 - Crash fixes: `moves_from_up_acting` pads the shorter side when the acting set is wider than the up set; the empty incoming PG no longer raises `UnboundLocalError`; a negative estimate of already transferred objects is clamped to 0; `undo-remapped` used the wrong option names.
 - Undersized PGs of replicated pools are balanced (the up set is padded to the pool size); PGs with a full `pg_upmap` are not moved; no `pg-upmap-items` identical to the cluster's is emitted.
 - Shard sizes of compressed pools are scaled to their size on disk.
-- `show --osds` skips OSDs without stats; `undo-remapped` gets `--only-on-osds`.
+- `show --osds` skips OSDs without stats; `undo-remapped` now honors its `--only-on-osds` option.
 
 The retry when the osdmap changes while gathering is in `cycle.sh`, not in the optimizer.
 
