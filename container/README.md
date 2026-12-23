@@ -67,6 +67,7 @@ the changed argument triggers the redeploy. `jj-runner` only logs it. Without th
 | `pause` | do nothing, before any other ceph call. Any unknown value counts as `pause` (with an error line) |
 
 The key and the leader are checked at the start and again right before applying; applying needs `apply` and the leader at the second check.
+Right after that check the cluster gates run again: applying needs them to say ok and to name the same pools as the first run (the plan was made for those), otherwise nothing is applied.
 A key that cannot be read (other than missing) fails the cycle.
 
 ## Leader

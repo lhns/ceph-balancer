@@ -162,6 +162,63 @@ class Cycle(Base):
         self.assertEqual(self.writes(), [])
         self.assertRegex(p.stdout, r"dry run: 3 upmap commands not applied .*not the leader")
 
+    def gates_script(self, *runs):
+        """A JJ_GATES stub: the n-th call prints runs[n] (a string of output lines) or exits 1 for None; the last repeats."""
+        d = self.root + "/gates"
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        for i, out in enumerate(runs):
+            self.write("%s/%d" % (d, i), "" if out is None else out)
+            if out is None:
+                self.write("%s/%d.fail" % (d, i), "")
+        script = self.root + "/gates_stub.sh"
+        self.write(script, """#!/bin/bash
+d=%s
+n=$(cat "$d/n" 2>/dev/null || echo 0)
+[ -f "$d/$((n + 1))" ] && echo $((n + 1)) > "$d/n" || true
+[ ! -f "$d/$n.fail" ] || exit 1
+cat "$d/$n"
+""" % d, executable=True)
+        return script
+
+    def test_gates_run_again_before_apply_and_agree(self):
+        self.set_mode("apply")
+        gates = self.gates_script("only-poolid=1,10\nok, x\n", "only-poolid=1,10\nok, x\n")
+        p = self.cycle(JJ_GATES=gates)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.writes()), 3)
+
+    def test_gates_closed_before_apply_apply_nothing(self):
+        self.set_mode("apply")
+        p = self.cycle(JJ_GATES=self.gates_script("ok\n", "skipped: nobackfill is set\n"))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertIn("not applied: gates now say: skipped: nobackfill is set", p.stdout)
+
+    def test_pool_set_changing_before_apply_applies_nothing(self):
+        self.set_mode("apply")
+        for second in ("only-poolid=1\nok, x\n", "ok\n"):
+            p = self.cycle(JJ_GATES=self.gates_script("only-poolid=1,10\nok, x\n", second))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertEqual(self.writes(), [])
+            self.assertIn("pool set changed", p.stdout)
+        p = self.cycle(JJ_GATES=self.gates_script("ok\n", "only-poolid=1\nok, x\n"))
+        self.assertEqual(self.writes(), [])
+        self.assertIn("pool set changed", p.stdout)
+
+    def test_gates_failing_before_apply_fail_the_cycle(self):
+        self.set_mode("apply")
+        p = self.cycle(JJ_GATES=self.gates_script("ok\n", None))
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertIn("cluster gates failed", p.stdout)
+
+    def test_dry_run_does_not_run_the_gates_again(self):
+        gates = self.gates_script("ok\n", None)
+        p = self.cycle(JJ_GATES=gates)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("dry run: 3 upmap commands not applied", p.stdout)
+
     def test_mode_read_error_does_nothing(self):
         self.write(self.fake + "/key.error", "")
         p = self.cycle()
