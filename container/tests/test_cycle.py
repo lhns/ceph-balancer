@@ -334,6 +334,21 @@ class Runner(Base):
             self.assertEqual(p.returncode, rc, p.stderr)
             self.assertIn("cycle ran", p.stdout)
 
+    def test_unknown_setting_fails(self):
+        for name in ("JJ_EXTRA_ARGS", "JJ_ALLOW_DEGRADED", "JJ_BALANCE_TIMEOUT", "JJ_KEEP_RUNS", "JJ_HOST"):
+            p = self.run_bash([RUNNER, "--once"], self.env(**{name: "1"}))
+            self.assertEqual(p.returncode, 1, name)
+            self.assertIn(name, p.stdout)
+
+    def test_known_settings_are_accepted(self):
+        cyc = self.root + "/cycle.sh"
+        self.write(cyc, "#!/bin/sh\necho cycle ran\n", executable=True)
+        known = dict(JJ_INTERVAL="60", JJ_MAX_PG_MOVES="5", JJ_MAX_MOVE_ATTEMPTS="5", JJ_MAX_PENDING="5",
+                     JJ_STATE_DIR=self.state, JJ_HOSTNAME_FILE="/x", JJ_LEADER="always", JJ_SCRIPT="/x", JJ_GATES="/x",
+                     JJ_CYCLE=cyc)
+        p = self.run_bash([RUNNER, "--once"], self.env(**known))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
     def test_invalid_interval_fails(self):
         p = self.run_bash([RUNNER, "--once"], self.env(JJ_INTERVAL="soon"))
         self.assertNotEqual(p.returncode, 0)

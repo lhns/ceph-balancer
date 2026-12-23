@@ -86,7 +86,7 @@ this host = the first line of `JJ_HOSTNAME_FILE`, the bind-mounted `/etc/hostnam
 | `JJ_STATE_DIR` | /var/lib/ceph-balancer | run files go to `$JJ_STATE_DIR/runs` (also the lock `.lock`) |
 | `JJ_HOSTNAME_FILE`, `JJ_LEADER` | see Leader | |
 
-Fixed, not settable: the first cycle starts 60 s after the start, a cycle is killed after 5400 s and the balancer after 3600 s, the newest 200 runs are kept. Tests also set `JJ_SCRIPT`, `JJ_GATES` and `JJ_CYCLE` (paths of the balancer, the gates and the cycle script).
+Fixed, not settable: the first cycle starts 60 s after the start, a cycle is killed after 5400 s and the balancer after 3600 s, the newest 200 runs are kept. Tests also set `JJ_SCRIPT`, `JJ_GATES` and `JJ_CYCLE` (paths of the balancer, the gates and the cycle script). Any other `JJ_*` variable (a removed or misspelled setting) makes `jj-runner` log an error and exit 1.
 
 `jj-runner --once` runs one cycle and exits with its exit code. The container log (`podman logs`, journald) has one
 UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the commands), `.log` (the balancer's
