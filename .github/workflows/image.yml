@@ -76,7 +76,7 @@ jobs:
           docker run --rm --entrypoint python3 "$img" /usr/local/lib/ceph-balancer/placementoptimizer.py --help > /dev/null
           docker run --rm --entrypoint sh "$img" -c 'jq --version && flock --version | head -n 1 && timeout --version | head -n 1'
           # placementoptimizer.py is the file this repo pins; PYTHONHASHSEED is fixed
-          echo "c8539b1291e1b64f6068566faaad2ea3dbf843cbb7e2e869b0e5f9088206571f  placementoptimizer.py" | sha256sum -c -
+          echo "e8958910ba0ef995e1b23be4760444fe8c2f24810320b93b8f6fddcc5a92eaea  placementoptimizer.py" | sha256sum -c -
           test "$(docker run --rm --entrypoint python3 "$img" -c 'import os; print(os.environ["PYTHONHASHSEED"])')" = 0
           test "$(docker run --rm --entrypoint id "$img" -u)" = 41167
           docker image inspect "$img" --format 'image size: {{.Size}} bytes'
