@@ -699,9 +699,19 @@ def remaps_merge(target_remaps: Dict[int, int],
                  merge_remaps: Optional[Dict[int, int]] = None,
                  in_place: bool = False):
     """
-    remove cycles and transitive remaps from a remap dict.
-    modifies 'target_remaps'!
-    if merge_remaps is given, merge those remaps onto the `target_remaps` dict.
+    merge upmap items, keeping ceph's apply order.
+
+    ceph applies pg_upmap_items in order, each to the vector the earlier
+    items already changed (OSDMap::_apply_upmap), so the dict order of
+    `target_remaps` followed by `merge_remaps` is the application order.
+    A later item (x->y) continues a chain only if x was placed by an
+    earlier item (w->x): that becomes (w->y) at w's position, or vanishes
+    if w == y. Otherwise it is appended. An earlier item is never merged
+    with a later one backwards: (b->c) then (a->b) stay two items.
+
+    returns the merged dict; with in_place, `target_remaps` is modified.
+    A later item whose from already is an item's from is a noop in ceph
+    (that osd is no longer in the vector) and ignored.
 
     >>> remaps_merge({})
     {}
@@ -711,6 +721,8 @@ def remaps_merge(target_remaps: Dict[int, int],
     {1: 3}
     >>> remaps_merge({1: 2}, {2: 3})
     {1: 3}
+    >>> remaps_merge({1: 2}, {2: 1})
+    {}
     >>> remaps_merge({1: 2, 2: 1})
     {}
     >>> remaps_merge({1: 2, 2: 3, 3: 4})
@@ -718,63 +730,55 @@ def remaps_merge(target_remaps: Dict[int, int],
     >>> remaps_merge({1: 2, 2: 3}, {3: 4})
     {1: 4}
     >>> remaps_merge({216: 205, 360: 294}, {294: 216})
-    {360: 205}
-    >>> remaps_merge({1: 2, 2: 3}, {1: 4})
-    {1: 4}
-    >>> remaps_merge({1: 2, 2: 3}, {1: 4, 4: 5})
-    {1: 5}
+    {216: 205, 360: 216}
+    >>> remaps_merge({44: 9}, {29: 44})
+    {44: 9, 29: 44}
+    >>> remaps_merge({2: 3}, {1: 2})
+    {2: 3, 1: 2}
+    >>> remaps_merge({1: 2, 3: 1}, {2: 5})
+    {1: 5, 3: 1}
+    >>> remaps_merge({3: 7, 10: 4}, {7: 10})
+    {10: 4, 3: 10}
     """
 
-    if in_place:
-        destination = target_remaps
-    else:
-        destination = target_remaps.copy()
-
-    def merge_chains(remaps):
-        for osd_from, osd_to in remaps.copy().items():
-            while True:
-                # given (a, b) is there (b, c)?
-                next_to = remaps.get(osd_to)
-                if next_to is not None:
-                    if osd_from == next_to:
-                        # symmetric: it's (a, b), (b, a)
-                        del remaps[osd_to]
-                        if merge_remaps is None:
-                            # in-place operation
-                            del remaps[next_to]
-                    else:
-                        # transitive: it's (a, b), (b, c) so we set (a, c) and remove (b, c)
-                        remaps[osd_from] = next_to
-                        del remaps[osd_to]
-                    # follow the remap-chain
-                    osd_to = next_to
-                else:
-                    break
-
-    merge_chains(destination)
-
+    result: Dict[int, int] = dict()
+    items = list(target_remaps.items())
     if merge_remaps is not None:
-        destination.update(merge_remaps)
-        merge_chains(destination)
+        items.extend(merge_remaps.items())
 
-    if False:
-        # TODO: remove once confident enough the above is correct :)
-        for new_from, new_to in destination.items():
-            if new_from == new_to:
-                raise RuntimeError(f"somewhere something went wrong: "
-                                f"we map from osd.{new_from} to osd.{new_to} in "
-                                f"{destination}")
-            while True:
-                next_to = destination.get(new_to)
-                if next_to is not None:
-                    raise RuntimeError(f"something went wrong: "
-                                    f"there's still transitive remaps left for {new_to}: "
-                                    f"{destination}")
-                else:
-                    break
+    for osd_from, osd_to in items:
+        # was osd_from put into the vector by an earlier item?
+        origin = next((w for w, x in result.items() if x == osd_from), None)
+        if origin is not None:
+            if origin == osd_to:
+                # shard went back to where it was
+                del result[origin]
+            else:
+                result[origin] = osd_to
+        elif osd_from not in result:
+            result[osd_from] = osd_to
 
+    # chain-continuing keeps w's position, but then (w->y) may precede an item
+    # that still has to free y, and ceph skips an item whose `to` is present.
+    # so stably reorder: an item goes after every item whose `from` is its `to`.
+    # (a pure cycle can't be expressed as upmap items; keep its order.)
+    pending = list(result.items())
+    ordered: Dict[int, int] = dict()
+    while pending:
+        for idx, (osd_from, osd_to) in enumerate(pending):
+            if not any(f == osd_to for f, _ in pending[:idx] + pending[idx + 1:]):
+                break
+        else:
+            idx = 0
+        osd_from, osd_to = pending.pop(idx)
+        ordered[osd_from] = osd_to
+    result = ordered
 
-    return destination
+    if in_place:
+        target_remaps.clear()
+        target_remaps.update(result)
+        return target_remaps
+    return result
 
 
 def pool_from_pg(pg):
@@ -3728,7 +3732,9 @@ class PGMappings:
             logging.debug(strlazy(lambda: f"recording move of pg={pgid} from {osd_from}->{osd_to}"))
 
             # to track, insert a new mapping pair
-            self._remaps[pgid][osd_from] = osd_to
+            # merge right away: a plain dict assignment would overwrite or
+            # reorder items, but ceph applies them in order.
+            remaps_merge(self._remaps[pgid], {osd_from: osd_to}, in_place=True)
 
             if self.analyzer is not None:
                 if not revert:
@@ -4089,6 +4095,7 @@ class PGMappings:
                     # e.g. a shard was moved and moved back: nothing to change.
                     continue
 
+                # pair order is the order ceph applies the items in
                 upmap_str = " ".join([f"{osd_from} {osd_to}" for (osd_from, osd_to) in upmaps.items()])
                 yield f"ceph osd pg-upmap-items {pgid} {upmap_str}"
             else:
