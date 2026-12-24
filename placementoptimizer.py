@@ -2439,10 +2439,18 @@ class ClusterState:
                 osd_transfer_remaining += missing_shards_size
                 self.inbound_remainings[(pg_incoming, osdid)] = missing_shards_size
 
-            # pgs that will be transferred off the osd
-            for pg_outgoing in (osdpgs['acting'] - osdpgs['up']):
+            # pgs that will be transferred off the osd. per shard position for ec, like the incoming side:
+            # an osd that stays in the pg at another position still gives up this shard.
+            for pg_outgoing in osdpgs['acting']:
                 pginfo = self.pgs[pg_outgoing]
-                pg_shards_on_osd = pginfo["acting"].count(osdid)
+                if self.pg_is_ec(pg_outgoing):
+                    up = pginfo["up"]
+                    pg_shards_on_osd = sum(1 for pos, acting_osd in enumerate(pginfo["acting"])
+                                           if acting_osd == osdid and (pos >= len(up) or up[pos] != osdid))
+                elif pg_outgoing in osdpgs['up']:
+                    continue
+                else:
+                    pg_shards_on_osd = pginfo["acting"].count(osdid)
                 osd_transfer_remaining -= self.get_pg_shardsize(pg_outgoing) * pg_shards_on_osd
 
             self.osd_transfer_remainings[osdid] = osd_transfer_remaining

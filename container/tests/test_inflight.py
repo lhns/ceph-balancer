@@ -124,6 +124,9 @@ class Cluster(unittest.TestCase):
         self.assertAlmostEqual(pm.get_osd_peak_size(fx.N), used + 4 * 0.7 * fx.SHARD, delta=4 * fx.SHARD * 1e-3)
         self.assertAlmostEqual(pm.get_osd_peak_size(fx.S), cluster.osds[fx.S]["device_used"])
         self.assertLess(pm.get_osd_usage(fx.S), 83.0)  # final, credited for the two outbound moves
+        # final (source side): N gains position 0 of 1.0 and gives up position 3, so the pg nets one shard out
+        inbound = sum(b for (pg, osd), b in cluster.inbound_remainings.items() if osd == fx.N)
+        self.assertAlmostEqual(cluster.osd_transfer_remainings[fx.N], inbound - fx.SHARD, delta=fx.SHARD * 1e-3)
 
     def test_replanning_a_pending_move_frees_the_slot(self):
         cluster, pm = self.mappings()
