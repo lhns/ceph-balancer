@@ -2,10 +2,7 @@
 # Cluster gates of the balancer cycle, ported from the Ansible playbook's "cluster gates" task.
 # Prints "ok", "ok, not balanced because ...: <pools>" or "skipped: <reason>" as the last line; before it
 # optionally "only-poolid=<ids>". Exit 0 for ok and skipped; nonzero when a ceph command fails.
-# Env: JJ_MAX_PENDING (default 50).
 set -euo pipefail
-JJ_MAX_PENDING=${JJ_MAX_PENDING:-50}
-[[ $JJ_MAX_PENDING =~ ^[0-9]+$ ]] || { echo "JJ_MAX_PENDING must be an integer >= 0, got '$JJ_MAX_PENDING'" >&2; exit 1; }
 skip() { echo "skipped: $1"; exit 0; }
 # an osd-disk move between its stop and its end: the ticket (config-key osd-disk/move/osd.N) carries pause.balance.
 # The move waits for all PGs to be clean and pins cluster-wide; upmaps added meanwhile would be undone by its pin.
@@ -39,8 +36,6 @@ n=$(jq -r '[.pools[] | select((.pg_num_pending // .pg_num) != .pg_num) | .pool_n
 [ -z "$n" ] || skip "PG merge in flight in pool $n"
 n=$(count_pgs '^(degraded|undersized)$')
 [ "$n" -eq 0 ] || skip "$n PGs degraded or undersized"
-n=$(count_pgs '^(backfilling|backfill_wait|recovering|recovery_wait)$')
-[ "$n" -le "$JJ_MAX_PENDING" ] || skip "$n PGs moving, more than $JJ_MAX_PENDING"
 # pools that change pg_num or pgp_num are left out; the id list of the others goes first, the last line says ok
 defs='def changing: ((.pg_num_target // .pg_num) != .pg_num) or ((.pg_placement_num_target // .pg_placement_num) != .pg_placement_num);'
 changing=$(jq -r "$defs"' [.pools[] | select(changing) | "\(.pool_name) (\(.pool))"] | join(", ")' <<< "$dump")

@@ -1,6 +1,7 @@
 # 0001: Run the balancer as a cephadm custom container
 
 Status: proposed
+Partly superseded by 0003 (pending-moves gate, credentials)
 
 ## Context
 - `placementoptimizer.py` ran from an Ansible playbook on a schedule. Its gates (osd-disk move tickets, PG states,
