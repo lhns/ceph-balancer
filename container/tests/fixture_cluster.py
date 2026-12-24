@@ -53,7 +53,9 @@ def placements():
     return pgs
 
 
-def build(with_budget=True, backfillfull_ratio=0.955):
+def build(with_budget=True, backfillfull_ratio=0.955, tie=False):
+    """tie: leave osds with equal USED exactly equally full (otherwise o * 1e-4 keeps every osd distinct)."""
+    skew = (lambda o: 0) if tie else (lambda o: o * 1e-4)
     acting = placements()
     up_of = {pgid: PENDING[pgid][1] if pgid in PENDING else acting[pgid] for pgid in acting}
 
@@ -74,7 +76,7 @@ def build(with_budget=True, backfillfull_ratio=0.955):
     osd_stats = []
     for o in osds:
         size = N_SIZE if o == N else OLD_SIZE
-        used = int(size * (USED[o] + o * 1e-4))  # no two osds equally full: ties let a pg ping-pong
+        used = int(size * (USED[o] + skew(o)))  # no two osds equally full: ties let a pg ping-pong
         osd_stats.append({"osd": o, "statfs": {"total": int(size), "allocated": used, "internal_metadata": 0,
                                                "omap_allocated": 0, "available": int(size) - used}})
 
@@ -112,7 +114,7 @@ def build(with_budget=True, backfillfull_ratio=0.955):
                                                      "num_omap_bytes": 0, "num_omap_keys": 0,
                                                      "num_bytes": PG_BYTES * PG_COUNT}}],
             "pg_stats": pg_stats, "osd_stats": osd_stats}},
-        "osd_df_dump": {"nodes": [{"id": o, "utilization": (USED[o] + o * 1e-4) * 100, "status": "up"} for o in osds]},
+        "osd_df_dump": {"nodes": [{"id": o, "utilization": (USED[o] + skew(o)) * 100, "status": "up"} for o in osds]},
         "osd_df_tree_dump": {"nodes": [{"id": h["id"], "name": h["name"], "children": [i["id"] for i in h["items"]]}
                                        for h in hosts]},
         "df_dump": {"stats_by_class": {"hdd": {"total_bytes": 1, "total_avail_bytes": 1, "total_used_raw_bytes": 1,
