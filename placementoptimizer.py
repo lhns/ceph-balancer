@@ -33,6 +33,13 @@ from pprint import pformat, pprint
 from typing import Optional, Dict, List, Tuple, Any, Iterator, Union
 
 
+def fraction_below_one(text):
+    value = float(text)
+    if not 0.0 <= value < 1.0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not at least 0 and below 1")
+    return value
+
+
 def parse_args():
     cli = argparse.ArgumentParser()
 
@@ -62,7 +69,12 @@ def parse_args():
                                 "device=device_size, weighted=devsize*weight, crush=crushweight*weight"
                                 "where device is the reported size of the block device,"
                                 "      weighted is the block device's size multiplied by the legacy REWEIGHT value,"
-                                "      crush is the CRUSH weight, which in rare situations varies from the block device size."))
+                                "      crush is the CRUSH weight, which in rare situations varies from the block device size. "
+                                "a separate bluestore db device is counted in the default CRUSH weight but never holds "
+                                "object data, so crush leaves it out (see --osdsize-crush-include-db)."))
+    osdsizep.add_argument('--osdsize-crush-include-db', action='store_true',
+                          help=("with --osdsize crush: count a separate db device (bluefs_db_size from "
+                                "'ceph osd metadata') as room for data, as its CRUSH weight does."))
 
     # upmap item filtering
     upmapignorep = argparse.ArgumentParser(add_help=False)
@@ -215,6 +227,10 @@ def parse_args():
                           help=("make sure the target device does not become the pool's size limit after a move"))
     balancep.add_argument('--ensure-optimal-moves', action='store_true',
                           help='make sure that only movements which win full shardsizes are done')
+    balancep.add_argument('--min-variance-decrease', type=fraction_below_one, default=0.0,
+                          help=("with --ensure-variance-decrease: skip a move unless it lowers the variance by at least "
+                                "this fraction of its current value (0.001 = 0.1%%). Moves that gain less are within the "
+                                "noise of the usage estimates. default: %(default)s"))
     balancep.add_argument('--ensure-variance-decrease', action='store_true',
                           help='make sure that only movements which decrease the fill rate variance are performed')
     balancep.add_argument('--max-move-attempts', type=int, default=2,
@@ -547,6 +563,23 @@ def stat_variance(iterable):
     return 1/(count-1) * diffsum
 
 
+def bluefs_db_size(osd_metadata: Dict[str, Any]) -> int:
+    """
+    size in bytes of an osd's separate bluestore db device, 0 if it has none.
+    osd_metadata is one entry of 'ceph osd metadata', where all values are strings.
+
+    >>> bluefs_db_size({"bluefs_single_shared_device": "0", "bluefs_db_size": "240051552256"})
+    240051552256
+    >>> bluefs_db_size({"bluefs_single_shared_device": "1"})
+    0
+    >>> bluefs_db_size({})
+    0
+    """
+    if osd_metadata.get("bluefs_single_shared_device") != "0":
+        return 0
+    return int(osd_metadata.get("bluefs_db_size", 0))
+
+
 class open_or_stdout:
     """
     supports '-' as filename for stdout.
@@ -830,6 +863,7 @@ class ClusterState:
 
     def __init__(self, statefile: Optional[str] = None,
                  osdsize_method: OSDSizeMethod = OSDSizeMethod.CRUSH,
+                 osdsize_crush_include_db: bool = False,
                  ceph_command: str = "ceph", safe_gather=True):
         self._ceph_command: str = ceph_command
 
@@ -837,6 +871,7 @@ class ClusterState:
         self.load(statefile, safe_gather)
 
         self.osdsize_method = osdsize_method
+        self.osdsize_crush_include_db = osdsize_crush_include_db
 
     def load(self, statefile: Optional[str], safe_gather=True):
         # use cluster state from a file
@@ -869,6 +904,7 @@ class ClusterState:
                 df_dump=jsoncall(f"{self._ceph_command} df detail --format json".split()),
                 pool_dump=jsoncall(f"{self._ceph_command} osd pool ls detail --format json".split()),
                 crush_dump=jsoncall(f"{self._ceph_command} osd crush dump --format json".split()),
+                osd_metadata=jsoncall(f"{self._ceph_command} osd metadata --format json".split()),
                 crush_class_osds=dict(),
             )
 
@@ -2134,6 +2170,17 @@ class ClusterState:
                 # TODO osd["statfs"]["data_compressed", "data_compressed_allocated", "data_compressed_original"]
             })
 
+        # size of a separate db device. the default crush weight includes it.
+        if "osd_metadata" in self.state:
+            for osd_metadata in self.state["osd_metadata"]:
+                osdid = osd_metadata["id"]
+                if osdid in self.osds:
+                    self.osds[osdid]["db_size"] = bluefs_db_size(osd_metadata)
+        elif self.osdsize_method == OSDSizeMethod.CRUSH and not self.osdsize_crush_include_db:
+            raise RuntimeError("state has no osd metadata (gathered by an older version), "
+                               "so separate db devices can't be left out of osd sizes: "
+                               "gather the state again, or pass --osdsize-crush-include-db")
+
         # estimate pg metadata sizes
         for osdid, osdpgs in osd_mappings.items():
             if osdid == -1:
@@ -2582,12 +2629,16 @@ class ClusterState:
 
     def _get_osd_crush_weighted_size(self, osdid):
         """
-        return the weighted OSD device size
+        return the weighted OSD crush size,
+        without a separate db device unless osdsize_crush_include_db is set.
         """
 
         osd = self.osds[osdid]
         size = osd['crush_weight']
         weight = osd['weight']
+
+        if not self.osdsize_crush_include_db:
+            size = max(0, size - osd.get('db_size', 0))
 
         return size * weight
 
@@ -3208,7 +3259,7 @@ class PGMoveChecker:
         """
 
         simulate_move = False
-        if osd_from and osd_to:
+        if osd_from is not None and osd_to is not None:
             simulate_move = True
             pg_shardsize = self.cluster.get_pg_shardsize(self.pg)
 
@@ -5116,7 +5167,7 @@ def balance(args, cluster):
                     # check if the variance is decreasing
                     new_variance = try_pg_move.get_placement_variance(osd_from, osd_to)
 
-                    if args.ensure_variance_decrease and new_variance >= variance_before:
+                    if args.ensure_variance_decrease and new_variance >= variance_before * (1.0 - args.min_variance_decrease):
                         # even if the variance increases, we ensure we do progress by the
                         # guaranteed usage rate decline (or limiting device elimination)
                         logging.debug(f" BAD => variance not decreasing: {new_variance:.6f} not < {variance_before:.6f}")
@@ -5746,6 +5797,7 @@ def main():
         if args.mode == "osdmap":
             # so that arg doesn't have to be in the osdmap argparser...
             args.osdsize = "device"
+            args.osdsize_crush_include_db = False
 
         if args.osdsize == "device":
             osdsize_method = OSDSizeMethod.DEVICE
@@ -5756,7 +5808,9 @@ def main():
         else:
             raise RuntimeError(f"unknown osd weight method {args.osdsize!r}")
 
-        state = ClusterState(args.state, osdsize_method=osdsize_method, ceph_command=args.ceph_command, safe_gather=not args.unsafe_gather)
+        state = ClusterState(args.state, osdsize_method=osdsize_method,
+                             osdsize_crush_include_db=args.osdsize_crush_include_db,
+                             ceph_command=args.ceph_command, safe_gather=not args.unsafe_gather)
         state.preprocess()
 
         if args.mode == 'balance':
