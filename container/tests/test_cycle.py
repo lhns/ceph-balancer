@@ -70,8 +70,8 @@ class Cycle(Base):
         self.cycle()
         a = self.argv()
         self.assertEqual(a[0], "-v")
-        self.assertEqual(a[1:3], ["balance", "--max-pg-moves"])
-        self.assertIn("500", a)
+        self.assertEqual(a[1], "balance")
+        self.assertNotIn("--max-pg-moves", a)  # unbounded: the optimizer's slot budget limits the run
         self.assertIn("--max-move-attempts=100", a)
         self.assertEqual(a[-1], "--ignore-pgsize-toolarge")
         self.assertNotIn("--skip-down-osds", a)  # the gates cover down OSDs
@@ -81,10 +81,9 @@ class Cycle(Base):
     def test_only_poolid_comes_from_the_gates(self):
         dump = {"flags": "", "pools": [pool(1, "rbd"), pool(5, "merging", pg_num=41, target=32), pool(10, "cephfs")]}
         self.load(canned(osd_dump=dump))
-        self.cycle(JJ_MAX_PG_MOVES="7")
+        self.cycle()
         a = self.argv()
         self.assertEqual(a[-2:], ["--only-poolid", "1,10"])
-        self.assertIn("7", a)
         self.assertEqual(a.count("--only-poolid"), 1)
 
     def test_pause_skips_before_anything_else(self):
@@ -288,8 +287,7 @@ cat "$d/$n"
         self.assertEqual(self.read(self.fake + "/sleeps.log"), "")
 
     def test_invalid_settings_fail(self):
-        for var, value in (("JJ_MAX_PG_MOVES", "0"), ("JJ_MAX_MOVE_ATTEMPTS", "x"), ("JJ_MAX_PENDING", "-1"),
-                           ("JJ_LEADER", "maybe")):
+        for var, value in (("JJ_MAX_MOVE_ATTEMPTS", "x"), ("JJ_LEADER", "maybe")):
             p = self.cycle(**{var: value})
             self.assertNotEqual(p.returncode, 0, var)
             self.assertIn(var, p.stdout)
@@ -335,7 +333,7 @@ class Runner(Base):
             self.assertIn("cycle ran", p.stdout)
 
     def test_unknown_setting_fails(self):
-        for name in ("JJ_EXTRA_ARGS", "JJ_ALLOW_DEGRADED", "JJ_BALANCE_TIMEOUT", "JJ_KEEP_RUNS", "JJ_HOST"):
+        for name in ("JJ_MAX_PENDING", "JJ_MAX_PG_MOVES", "JJ_EXTRA_ARGS", "JJ_ALLOW_DEGRADED", "JJ_BALANCE_TIMEOUT", "JJ_KEEP_RUNS", "JJ_HOST"):
             p = self.run_bash([RUNNER, "--once"], self.env(**{name: "1"}))
             self.assertEqual(p.returncode, 1, name)
             self.assertIn(name, p.stdout)
@@ -343,8 +341,7 @@ class Runner(Base):
     def test_known_settings_are_accepted(self):
         cyc = self.root + "/cycle.sh"
         self.write(cyc, "#!/bin/sh\necho cycle ran\n", executable=True)
-        known = dict(JJ_INTERVAL="60", JJ_MAX_PG_MOVES="5", JJ_MAX_MOVE_ATTEMPTS="5", JJ_MAX_PENDING="5",
-                     JJ_STATE_DIR=self.state, JJ_HOSTNAME_FILE="/x", JJ_LEADER="always", JJ_SCRIPT="/x", JJ_GATES="/x",
+        known = dict(JJ_INTERVAL="60", JJ_MAX_MOVE_ATTEMPTS="5", JJ_STATE_DIR=self.state, JJ_HOSTNAME_FILE="/x", JJ_LEADER="always", JJ_SCRIPT="/x", JJ_GATES="/x",
                      JJ_CYCLE=cyc)
         p = self.run_bash([RUNNER, "--once"], self.env(**known))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

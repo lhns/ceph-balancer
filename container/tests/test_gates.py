@@ -71,11 +71,10 @@ class Gates(Base):
             self.assertIn(key, p.stderr)
             self.assertNotIn("ok", p.stdout)
 
-    def test_pending_limit_and_degraded(self):
+    def test_degraded_is_skipped_and_moving_pgs_are_not(self):
         moving = {"pg_summary": {"num_pg_by_state": [{"name": "active+clean", "num": 90},
-                                                     {"name": "active+remapped+backfilling", "num": 10}]}}
-        self.assertEqual(self.gate(canned(pg_stat=moving)), ["ok"])
-        self.assertRegex(self.gate(canned(pg_stat=moving), JJ_MAX_PENDING="9")[-1], r"^skipped: 10 PGs moving, more than 9")
+                                                     {"name": "active+remapped+backfilling", "num": 60}]}}
+        self.assertEqual(self.gate(canned(pg_stat=moving)), ["ok"])  # no global pending gate (ADR 0003)
         degraded = {"pg_summary": {"num_pg_by_state": [{"name": "active+undersized+degraded", "num": 3}]}}
         self.assertRegex(self.gate(canned(pg_stat=degraded))[-1], r"^skipped: 3 PGs degraded or undersized")
 

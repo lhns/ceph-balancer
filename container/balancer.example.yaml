@@ -17,10 +17,8 @@ spec:
     - [type=bind, source=/etc/ceph, destination=/etc/ceph, ro=true]
     - [type=bind, source=/etc/hostname, destination=/run/host/hostname, ro=true]
   envs:
-    - JJ_INTERVAL=21600
-    - JJ_MAX_PG_MOVES=500
+    - JJ_INTERVAL=3600
     - JJ_MAX_MOVE_ATTEMPTS=100
-    - JJ_MAX_PENDING=50
 extra_container_args:      # args and extra_container_args are mutually exclusive in cephadm
   - "--memory=1g"
   - "--cpus=1"
