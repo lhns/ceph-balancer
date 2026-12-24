@@ -34,6 +34,7 @@ ceph auth get-or-create client.balancer mon '
   allow command "osd dump", allow command "osd tree", allow command "osd pool ls",
   allow command "osd crush dump", allow command "osd crush class ls", allow command "osd crush class ls-osd",
   allow command "osd metadata",
+  allow command "config show" with key=osd_max_backfills,
   allow command "pg dump", allow command "pg stat", allow command "osd df",
   allow command "mgr stat", allow command "mgr metadata",
   allow command "osd pg-upmap-items", allow command "osd rm-pg-upmap-items",
@@ -43,6 +44,7 @@ ceph auth get-or-create client.balancer mon '
 ceph orch client-keyring set client.balancer label:balancer --owner 41167:41167 --mode 0400
 ```
 
+`config show` is allowed for the key `osd_max_backfills` only (each OSD's running backfill budget, see Changes to the optimizer);
 `config dump`, `config get`, `auth *`, `config-key get` outside the two prefixes, `orch *` and any other write are
 refused (EACCES).
 
@@ -81,13 +83,12 @@ this host = the first line of `JJ_HOSTNAME_FILE`, the bind-mounted `/etc/hostnam
 
 | variable | default | meaning |
 |---|---|---|
-| `JJ_INTERVAL` | 21600 | seconds from one cycle start to the next |
-| `JJ_MAX_PG_MOVES` / `JJ_MAX_MOVE_ATTEMPTS` | 500 / 100 | balancer limits |
-| `JJ_MAX_PENDING` | 50 | gate: more PGs backfilling or recovering skips the cycle |
+| `JJ_INTERVAL` | 3600 | seconds from one cycle start to the next |
+| `JJ_MAX_MOVE_ATTEMPTS` | 100 | balancer limit: source OSDs tried before it gives up |
 | `JJ_STATE_DIR` | /var/lib/ceph-balancer | run files go to `$JJ_STATE_DIR/runs` (also the lock `.lock`) |
 | `JJ_HOSTNAME_FILE`, `JJ_LEADER` | see Leader | |
 
-Fixed, not settable: the first cycle starts 60 s after the start, a cycle is killed after 5400 s and the balancer after 3600 s, the newest 200 runs are kept. Tests also set `JJ_SCRIPT`, `JJ_GATES` and `JJ_CYCLE` (paths of the balancer, the gates and the cycle script). Any other `JJ_*` variable (a removed or misspelled setting) makes `jj-runner` log an error and exit 1.
+Fixed, not settable: the first cycle starts 60 s after the start, a cycle is killed after 5400 s and the balancer after 3600 s, the newest 200 runs are kept. Tests also set `JJ_SCRIPT`, `JJ_GATES` and `JJ_CYCLE` (paths of the balancer, the gates and the cycle script). Any other `JJ_*` variable (a removed or misspelled setting) makes `jj-runner` log an error and exit 1. `JJ_MAX_PENDING` and `JJ_MAX_PG_MOVES` are removed (ADR 0003): a spec that still sets either makes `jj-runner` exit 1, so the spec change must ship in the same `ceph orch apply` as the image.
 
 `jj-runner --once` runs one cycle and exits with its exit code. The container log (`podman logs`, journald) has one
 UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the commands), `.log` (the balancer's
@@ -95,11 +96,14 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 
 ## Changes to the optimizer
 
-`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 120 lines added, 6 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
+`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 250 lines added, 18 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
 
 - `--skip-down-osds` (no down OSD as destination) and `--drain-osds` (empty the given OSDs); a down OSD no longer counts as 0% used under `--osdused shardsum`.
 - A negative estimate of already transferred objects is clamped to 0 instead of aborting the run.
 - Undersized PGs of replicated pools are balanced (the up set is padded to the pool size).
+- A destination takes at most `osd_max_backfills` pending shards at once: each OSD's running value is gathered with `ceph config show` (after the epoch check, stored in the state as `osd_max_backfills`; 1 where unknown, with a warning), and an OSD whose in-flight shards (up but not yet acting, per shard position for EC; including the moves planned in the same run) reach it is no candidate. `--max-pg-moves` has no default limit any more.
+- A destination's fullness is its peak (`device_used` plus what is still to copy in, outbound moves never subtracted) in the emptiest-first order, the pre-filter and the "not fuller than the source" check; sources keep the credited final fullness. A target must also stay under `backfillfull_ratio` of its `osd df` size, as Ceph checks it.
+- A search pass that finds no move ends the run (it looped until the timeout when no destination had a free slot).
 
 Upstream behavior the cycle relies on: `--osdsize crush` (the default) leaves a separate DB device out of an OSD's size, which needs `osd metadata` in the gathered state (hence the cap above); `--min-variance-decrease` acts only with `--ensure-variance-decrease`, which the cycle does not pass.
 

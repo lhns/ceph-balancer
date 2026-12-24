@@ -3,15 +3,12 @@
 # Ported from the Ansible playbook ceph-balance.yml; see container/README.md for the settings.
 set -euo pipefail
 
-JJ_MAX_PG_MOVES=${JJ_MAX_PG_MOVES:-500}
 JJ_MAX_MOVE_ATTEMPTS=${JJ_MAX_MOVE_ATTEMPTS:-100}
-JJ_MAX_PENDING=${JJ_MAX_PENDING:-50}
 JJ_STATE_DIR=${JJ_STATE_DIR:-/var/lib/ceph-balancer}
 JJ_SCRIPT=${JJ_SCRIPT:-/usr/local/lib/ceph-balancer/placementoptimizer.py}
 JJ_GATES=${JJ_GATES:-/usr/local/lib/ceph-balancer/gates.sh}
 JJ_HOSTNAME_FILE=${JJ_HOSTNAME_FILE:-/run/host/hostname}
 JJ_LEADER=${JJ_LEADER:-active-mgr}
-export JJ_MAX_PENDING
 
 MODE_KEY=lhns/ceph-balancer/mode
 BALANCE_TIMEOUT=3600  # seconds before the balancer itself is killed
@@ -20,10 +17,7 @@ KEEP_RUNS=200
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 die() { log "error: $*"; exit 1; }
 
-for v in JJ_MAX_PG_MOVES JJ_MAX_MOVE_ATTEMPTS; do
-  [[ ${!v} =~ ^[0-9]+$ ]] && [ "${!v}" -gt 0 ] || die "$v must be an integer > 0, got '${!v}'"
-done
-[[ $JJ_MAX_PENDING =~ ^[0-9]+$ ]] || die "JJ_MAX_PENDING must be an integer >= 0, got '$JJ_MAX_PENDING'"
+[[ $JJ_MAX_MOVE_ATTEMPTS =~ ^[0-9]+$ ]] && [ "$JJ_MAX_MOVE_ATTEMPTS" -gt 0 ] || die "JJ_MAX_MOVE_ATTEMPTS must be an integer > 0, got '$JJ_MAX_MOVE_ATTEMPTS'"
 case "$JJ_LEADER" in active-mgr | always) ;; *) die "JJ_LEADER must be active-mgr or always, got '$JJ_LEADER'" ;; esac
 
 # the lock lives in the runs directory: the only place besides /tmp the container user can write
@@ -97,7 +91,7 @@ base="$runs/$(date -u +%Y%m%dT%H%M%SZ)"
 cmd=(timeout "$BALANCE_TIMEOUT")
 if [ -x /usr/bin/time ]; then cmd+=(/usr/bin/time -f 'balance: %e s wall, %U s user, peak RSS %M KiB' -o "$base.time"); fi
 # no --skip-down-osds: the gates skip the cycle while an OSD is down, before the run and again before applying
-cmd+=(python3 "$JJ_SCRIPT" -v balance --max-pg-moves "$JJ_MAX_PG_MOVES" --max-move-attempts="$JJ_MAX_MOVE_ATTEMPTS"
+cmd+=(python3 "$JJ_SCRIPT" -v balance --max-move-attempts="$JJ_MAX_MOVE_ATTEMPTS"
   --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge)
 [ -z "$only_poolid" ] || cmd+=(--only-poolid "$only_poolid")
 log "balancing, output in $base.upmaps and $base.log"
