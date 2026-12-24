@@ -782,6 +782,42 @@ def remaps_merge(target_remaps: Dict[int, int],
     return result
 
 
+def upmap_apply(vector, items):
+    """
+    the vector after ceph applied the upmap items in order (OSDMap::_apply_upmap):
+    an item is skipped if its `to` is in the vector already or its `from` is not,
+    else the first `from` is replaced.
+    items: iterable of (from, to).
+
+    >>> upmap_apply([29, 21, 48, 44], [(44, 9), (29, 44)])
+    [44, 21, 48, 9]
+    >>> upmap_apply([1, 2], [(1, 2), (3, 4)])
+    [1, 2]
+    """
+    vector = list(vector)
+    for osd_from, osd_to in items:
+        if osd_to in vector or osd_from not in vector:
+            continue
+        vector[vector.index(osd_from)] = osd_to
+    return vector
+
+
+def upmap_unapply(vector, items):
+    """
+    undo upmap items: the vector before they were applied.
+    items are undone in reverse order; an item whose `to` is in the vector and
+    whose `from` is not puts `from` back at the position of `to`.
+
+    >>> upmap_unapply([44, 21, 48, 9], [(44, 9), (29, 44)])
+    [29, 21, 48, 44]
+    """
+    vector = list(vector)
+    for osd_from, osd_to in reversed(list(items)):
+        if osd_to in vector and osd_from not in vector:
+            vector[vector.index(osd_to)] = osd_from
+    return vector
+
+
 def pool_from_pg(pg):
     return int(pg.split(".")[0])
 
@@ -3540,10 +3576,6 @@ class PGMappings:
             self._considered_osds.update(crushclass_osds)
             self._considered_class_osds[crushclass] = crushclass_osds
 
-        # which movements did we un-do: pgid->{from: to}, ...
-        # (i.e. we applied the opposite)
-        self.reverted_upmaps = defaultdict(dict)
-
         if emit_ignored_upmaps and not ignore_cluster_upmaps:
             raise RuntimeError('when emitting ignored upmaps, upmap ignoring must be enabled')
 
@@ -3581,7 +3613,8 @@ class PGMappings:
         move_count = 0
         move_amount = 0
         for pgid, pg_upmaps in self.cluster.upmap_items.items():
-            for osd_from, osd_to in pg_upmaps.items():
+            # ceph applied the items in order, so undo them in reverse
+            for osd_from, osd_to in reversed(list(pg_upmaps.items())):
                 move_size = self.cluster.get_pg_shardsize(pgid)
                 logging.debug(strlazy(lambda: (f"move pg {pgid} from osd.{osd_to}->osd.{osd_from} "
                                                f"(size {pformatsize(move_size)}) to revert{' and emit' if emit else ''} upmap")))
@@ -3597,8 +3630,6 @@ class PGMappings:
                         logging.warning(strlazy(info))
                     else:
                         raise RuntimeError(info())
-
-                self.reverted_upmaps[pgid][osd_from] = osd_to
 
                 move_count += 1
                 move_amount += move_size
@@ -3628,62 +3659,46 @@ class PGMappings:
                 items_match = upmap_re.match(upmap_line)
                 items_rm_match = upmap_rm_re.match(upmap_line)
 
-                moves = list()
-
                 if items_match:
                     pgid = items_match.group(1)
                     osds = items_match.group(2).split()
                     if len(osds) % 2 > 0:
                         raise RuntimeError(f"for pg={pgid}: uneven osd count")
 
-                    for i in range(int(len(osds) // 2)):
-                        # group the movement pairs
-                        moves.append((int(osds[i*2]), int(osds[i*2 + 1])))
+                    # the line sets the pg's whole item list
+                    items = [(int(osds[i*2]), int(osds[i*2 + 1])) for i in range(len(osds) // 2)]
 
                 elif items_rm_match:
                     pgid = items_rm_match.group(1)
-                    reverted = self.reverted_upmaps.get(pgid, {})
-
-                    for osd_from, osd_to in self.cluster.upmap_items.get(pgid, {}).items():
-                        if reverted.get(osd_from) == osd_to:
-                            # if we reverted this move already, no need to move again.
-                            continue
-
-                        # assuming no pg-upmap-items line for the same pg was fed in previously
-                        # that added more mappings...
-                        # TODO: record the upmap-items we saw so far with previous commands,
-                        #       so we can revert them here.
-                        moves.append((osd_to, osd_from))
+                    items = None
 
                 else:
                     raise RuntimeError(f'unknown line content {upmap_line}')
 
+                # what crush chose: the cluster's up set without the items it has now
+                # (from the cluster state, so ignoring its upmaps doesn't matter here)
+                raw = upmap_unapply(self.cluster.pgs[pgid]["up"], self.cluster.upmap_items.get(pgid, {}).items())
+                want = raw if items is None else upmap_apply(raw, items)
+
                 logging.debug(
-                    strlazy(lambda: (f"process pgid={pgid} moves: {moves}"))
+                    strlazy(lambda: (f"process pgid={pgid} raw={raw} want={want}"))
                 )
 
-                for osd_from, osd_to in moves:
-                    # skip the move if it's already 'applied'
-                    # it was already considered when the cluster state was dumped
-                    # when generating file_upmaps, previously existing upmaps are preserved
-                    # and hence can't be applied again.
-                    cluster_upmaps = self.cluster.upmap_items.get(pgid, {})
-                    reverted_upmaps = self.reverted_upmaps.get(pgid, {})
-                    if cluster_upmaps.get(osd_from) == osd_to and\
-                        reverted_upmaps.get(osd_from) != osd_to:
-                        continue
-
-                    # when we have a->b and now want to do a->c, we have to do b->c instead.
-                    pg_upmaps = self.get_pg_upmap(pgid)
-                    while True:
-                        prev_remap = pg_upmaps.get(osd_from)
-                        if prev_remap is not None:
-                            osd_from = prev_remap
-                        else:
-                            break
-
-                    move_ok, msg = self.apply_remap(pgid, osd_from, osd_to)
-                    if move_ok:
+                current = self.get_mapping(pgid)
+                want = want + [-1] * (len(current) - len(want))
+                todo = [pos for pos in range(len(current)) if current[pos] != want[pos]]
+                while todo:
+                    progress = False
+                    for pos in list(todo):
+                        osd_from, osd_to = current[pos], want[pos]
+                        # a move is possible once its target is out of the vector
+                        if osd_from == -1 or osd_to == -1 or osd_to in current:
+                            continue
+                        move_ok, msg = self.apply_remap(pgid, osd_from, osd_to)
+                        if not move_ok:
+                            continue
+                        todo.remove(pos)
+                        progress = True
                         move_count += 1
                         move_size = self.cluster.get_pg_shardsize(pgid)
                         move_amount += move_size
@@ -3691,14 +3706,14 @@ class PGMappings:
                             strlazy(lambda: (f"move pg={pgid} (size {pformatsize(move_size)}) from {osd_from}->{osd_to} "
                                              f"now mapped to: {self.get_mapping(pgid)}"))
                         )
-                    else:
+                    if not progress:
                         logging.warning(
-                            strlazy(lambda: (f"skipped moving pg={pgid} from {osd_from}->{osd_to}: {msg}\n"
+                            strlazy(lambda: (f"skipped moving pg={pgid} to {want}: no remaining move can proceed\n"
                                              f"currently mapped to: {self.get_mapping(pgid)}\n"
                                              f"cluster mapping: {self.cluster.pg_osds_up[pgid]}\n"
-                                             f"cluster upmaps for pg={pgid}: {cluster_upmaps}\n"
-                                             f"recorded remaps for pg={pgid}: {self._remaps[pgid]}\n"
-                                             f"reverted upmaps for pg={pgid}: {reverted_upmaps}")))
+                                             f"cluster upmaps for pg={pgid}: {self.cluster.upmap_items.get(pgid, {})}\n"
+                                             f"recorded remaps for pg={pgid}: {self._remaps[pgid]}")))
+                        break
 
             logging.info(strlazy(lambda: f"applied {move_count} moves from file ({pformatsize(move_amount, 2)})"))
 
@@ -4157,7 +4172,6 @@ class PGMappings:
         move_sum = 0
         move_count = 0
         for pgid, moves in self._remaps.items():
-            moves = remaps_merge(moves)
             count = len(moves)
             move_count += count
             move_sum += count * self.cluster.get_pg_shardsize(pgid)
@@ -4225,15 +4239,11 @@ class PGMappings:
 
         # this is already redundancy-filtered
         previous_remaps = self._get_cluster_upmaps(pgid)
-        # this may not be redundancy-filtered
+        # merged already: apply_remap merges every move in
         new_remaps = self._remaps.get(pgid, {})
 
         if not new_remaps and not previous_remaps:
             return {}
-
-        # merge new upmaps
-        # this actually modifies the self._remaps, intentionally.
-        new_remaps = remaps_merge(new_remaps, in_place=True)
 
         if not previous_remaps:
             ret = new_remaps

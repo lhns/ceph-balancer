@@ -57,12 +57,30 @@ class UpmapOrder(unittest.TestCase):
         self.assertEqual(ceph_apply(raw, items.items()), sim, (raw, previous, moves, items))
         for osd_from in items:
             self.assertIn(osd_from, raw, "ceph cancels items whose from is not in raw")
+        self.assertEqual(list(po.remaps_merge(dict(items)).items()), list(items.items()), "merge is idempotent")
+        self.check_unapply(raw, items)
         return items
+
+    def check_unapply(self, raw, items):
+        """undoing items that all took effect gives back the raw vector"""
+        vector = list(raw)
+        for osd_from, osd_to in items.items():
+            if osd_to in vector or osd_from not in vector:
+                return False
+            vector[vector.index(osd_from)] = osd_to
+        self.assertEqual(po.upmap_apply(raw, items.items()), vector)
+        self.assertEqual(po.upmap_unapply(vector, items.items()), list(raw), (raw, items))
+        return True
 
     def test_pg_42_1bf(self):
         items = self.check([29, 21, 48, 44], {44: 9}, [(29, 44)])
         self.assertEqual(list(items.items()), [(44, 9), (29, 44)])
         self.assertEqual(ceph_apply([29, 21, 48, 44], items.items()), [44, 21, 48, 9])
+
+    def test_unapply_42_1bf(self):
+        self.assertEqual(po.upmap_unapply([44, 21, 48, 9], [(44, 9), (29, 44)]), [29, 21, 48, 44])
+        # an item whose `to` is gone or whose `from` is present did not take effect: nothing to undo
+        self.assertEqual(po.upmap_unapply([1, 2], [(1, 2), (3, 4)]), [1, 2])
 
     def test_forward_chain_and_move_back(self):
         self.assertEqual(self.check([1, 5], {}, [(1, 2), (2, 3)]), {1: 3})
