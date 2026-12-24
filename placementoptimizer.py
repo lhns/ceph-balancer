@@ -177,8 +177,9 @@ def parse_args():
                              help="distribute PGs for better capacity and performance")
     balancep.add_argument('--output', '-o', default="-",
                           help="output filename for resulting movement instructions. default stdout.")
-    balancep.add_argument('--max-pg-moves', '-m', type=int, default=10,
-                          help='maximum number of pg movements to find, default: %(default)s')
+    balancep.add_argument('--max-pg-moves', '-m', type=int, default=None,
+                          help='maximum number of pg movements to find, default: no limit '
+                               '(the free backfill slots and --max-move-attempts bound the run)')
     balancep.add_argument('--only-pool',
                           help='comma separated list of pool names to consider for balancing')
     balancep.add_argument('--only-poolid',
@@ -923,6 +924,21 @@ class ClusterState:
                                    "or implement/request a transactional state dump feature for Ceph. "
                                    "Alternatively, use the `--unsafe-gather` option if you're OK "
                                    "with taking the risk of using an inconsistent cluster state.")
+
+            # the running osd_max_backfills of each up osd: how many backfills it takes at once.
+            # after the epoch check, so it doesn't widen the window. a failing call (e.g. no config state
+            # for the daemon) leaves the osd out: its budget is then unknown.
+            budgets = dict()
+            for osd in self.state['osd_dump']['osds']:
+                if 'up' not in osd['state']:
+                    continue
+                try:
+                    budgets[str(osd['osd'])] = int(jsoncall(
+                        f"{self._ceph_command} config show osd.{osd['osd']} osd_max_backfills --format json".split(),
+                        swallow_stderr=True))
+                except (subprocess.CalledProcessError, ValueError):
+                    pass
+            self.state['osd_max_backfills'] = budgets
 
     def dump(self, output_file):
         logging.info(f"cluster state dumped. now saving to {output_file}...")
@@ -1895,6 +1911,15 @@ class ClusterState:
 
         # what full percentage OSDs no longer accept data
         self.full_ratio = self.state["osd_dump"]["full_ratio"]
+        # ceph refuses a backfill whose target would pass this (None: not in the dump)
+        self.backfillfull_ratio = self.state["osd_dump"].get("backfillfull_ratio")
+
+        # osd_max_backfills per osd; 1 (ceph's default) where unknown
+        self.osd_max_backfills_known = {int(osdid): n for osdid, n in self.state.get("osd_max_backfills", {}).items()}
+        unknown = sorted(osd["osd"] for osd in self.state["osd_dump"]["osds"]
+                         if "up" in osd["state"] and osd["osd"] not in self.osd_max_backfills_known)
+        if unknown:
+            logging.warning("osd_max_backfills unknown for %s, assuming 1", ", ".join(f"osd.{o}" for o in unknown))
 
         for crush_class, class_osds in self.state["crush_class_osds"].items():
             if not class_osds:
@@ -2252,6 +2277,8 @@ class ClusterState:
         # to estimate osd utilization with DELTA method.
         # this is the expected utilization change once we reach the up pg state.
         self.osd_transfer_remainings = dict()
+        # (pgid, target osdid) -> bytes still to copy, for every pending inbound shard (the in-flight ledger's start)
+        self.inbound_remainings = dict()
         for osdid, osdpgs in osd_mappings.items():
             if osdid == -1:
                 continue
@@ -2271,9 +2298,15 @@ class ClusterState:
             # osd['device_used'] already contains the size of partially transferred shard's objects.
             # now we account for ongoing/planned transfers.
 
-            # pgs that are transferred to the osd, so they will be acting soon(tm)
-            for pg_incoming in (osdpgs['up'] - osdpgs['acting']):
+            # pgs that are transferred to the osd, so they will be acting soon(tm).
+            # per shard position for ec: an osd that is acting elsewhere in the pg still receives this shard.
+            for pg_incoming in osdpgs['up']:
                 pginfo = self.pgs[pg_incoming]
+
+                # the real current remaps active in the cluster
+                incoming_pg_moves = self.get_remaps(pginfo)
+                if not any(osdid in osds_to for _, osds_to in incoming_pg_moves):
+                    continue
 
                 pg_objs = pginfo["stat_sum"]["num_objects"]
 
@@ -2327,9 +2360,6 @@ class ClusterState:
                     pg_degraded_shards_on_osd = 0
                     # this osd is the target of a pg move where the source does exist
                     pg_misplaced_shards_on_osd = 0
-
-                    # get the real current remaps active in the cluster
-                    incoming_pg_moves = self.get_remaps(pginfo)
 
                     # TODO in pginfo there's shards in object_location_counts, but that doesn't seem to contain
                     # sensible content, just the pg object count?
@@ -2403,6 +2433,7 @@ class ClusterState:
 
                 # add the estimated future shardsize
                 osd_transfer_remaining += missing_shards_size
+                self.inbound_remainings[(pg_incoming, osdid)] = missing_shards_size
 
             # pgs that will be transferred off the osd
             for pg_outgoing in (osdpgs['acting'] - osdpgs['up']):
@@ -2606,6 +2637,9 @@ class ClusterState:
                  self.osds[osdid]['crush_weight'] == 0)):
                 continue
             yield osdid
+
+    def get_osd_max_backfills(self, osdid):
+        return self.osd_max_backfills_known.get(osdid, 1)
 
     def osd_is_up(self, osdid):
         """
@@ -3350,6 +3384,11 @@ class PGMappings:
         self.osd_shardsize_sum_up = defaultdict(lambda: 0)
         self.osd_shardsize_sum_acting = defaultdict(lambda: 0)
 
+        # in-flight ledger: osdid -> {pgid: bytes still to copy}, one entry per pg shard whose up osd differs from its
+        # acting osd (by position for ec, by set for replicated). start: the cluster's pending moves; _move_pg keeps
+        # it in step with the simulation. inflight = len(entries), peak usage = device_used + sum(bytes).
+        self.inbound = defaultdict(dict)
+
         # {osd we moved data to/from: amount moved}
         # used for both SHARDSUM and DELTA osd usage estimation methods
         self.osd_size_change = defaultdict(lambda: 0)
@@ -3387,6 +3426,12 @@ class PGMappings:
                 self.osd_pgs_acting[osdid].add(pgid)
                 self.osd_pool_acting_shard_count[osdid][poolid] += 1
                 self.osd_shardsize_sum_acting[osdid] += self.cluster.get_pg_shardsize(pgid)
+
+        for pgid, pg_mapping in self.pg_mappings.items():
+            for pos, osdid in enumerate(pg_mapping):
+                if self._is_inbound(pgid, pos, osdid):
+                    self.inbound[osdid][pgid] = self.cluster.inbound_remainings.get(
+                        (pgid, osdid), self.cluster.get_pg_shardsize(pgid))
 
         # don't prepare as much if we don't want to simulate movements.
         self.enable_simulation = need_simulation
@@ -3665,6 +3710,17 @@ class PGMappings:
                 outfd.write(f"{pgid: <10} {upmaps}\n")
 
 
+    def _is_inbound(self, pgid, pos, osdid):
+        """
+        does osdid, up at position pos of pgid, have to receive that shard (it isn't the acting osd there)?
+        """
+        if osdid == -1:
+            return False
+        acting = self.cluster.pgs[pgid]["acting"]
+        if self.cluster.pg_is_ec(pgid):
+            return pos >= len(acting) or acting[pos] != osdid
+        return osdid not in acting
+
     def _move_pg(self, pgid, osd_from, osd_to) -> Tuple[bool, str]:
         """
         simulate a remap pg from one osd to another.
@@ -3686,6 +3742,7 @@ class PGMappings:
         for i in range(len(pg_mapping)):
             if pg_mapping[i] == osd_from:
                 pg_mapping[i] = osd_to
+                pos = i
                 break
         else:
             raise RuntimeError(f"osd_from={osd_from} not in {pg_mapping}")
@@ -3695,6 +3752,12 @@ class PGMappings:
 
         # adjust the tracked sizes
         shard_size = self.cluster.get_pg_shardsize(pgid)
+
+        # the shard no longer goes to osd_from (frees its slot and bytes), and goes in full to osd_to,
+        # unless that is the acting osd there (a move back)
+        self.inbound[osd_from].pop(pgid, None)
+        if self._is_inbound(pgid, pos, osd_to):
+            self.inbound[osd_to][pgid] = shard_size
 
         self.osd_size_change[osd_from] -= shard_size
         self.osd_size_change[osd_to] += shard_size
@@ -3708,6 +3771,8 @@ class PGMappings:
         self.get_class_osd_usages.cache_clear()
         self.get_osd_usage.cache_clear()
         self.get_osd_usage_size.cache_clear()
+        self.get_osd_peak_usage.cache_clear()
+        self.get_osd_peak_size.cache_clear()
         self.get_pool_max_avail_limited.cache_clear()
         self.get_pool_max_avail_weight.cache_clear()
 
@@ -3929,7 +3994,7 @@ class PGMappings:
         method: emptiest
         use the relatively emptiest osd.
 
-        returns {osdid: usage_in_percent}
+        returns {osdid: peak_usage_in_percent}
         """
 
         move_pg_shardsize = 0
@@ -3939,7 +4004,8 @@ class PGMappings:
         # {osdid: usage_in_percent}
         # either the supplied candidates, or all possible
         osdids = osd_candidates or self._considered_osds
-        candidates = ((osdid, self.get_osd_usage(osdid, add_size=move_pg_shardsize)) for osdid in osdids)
+        # a target's fullness is its peak: pending moves out of it free space only when they are done
+        candidates = ((osdid, self.get_osd_peak_usage(osdid, add_size=move_pg_shardsize)) for osdid in osdids)
 
         # emit empty first
         for osdid, usage in sorted(candidates,
@@ -4031,6 +4097,34 @@ class PGMappings:
         # logging.debug(f"{osdid} {pformatsize(used)}/{pformatsize(osd_size)} = {used/osd_size * 100:.2f}%")
 
         return used
+
+    @lru_cache(maxsize=None)
+    def get_osd_peak_size(self, osdid, add_size=0):
+        """
+        the occupied space on an osd at the worst point of its pending moves: everything it has plus every
+        shard still to arrive. outbound moves free their space only when done, so they are never subtracted.
+        """
+        if self.osdused_method == OSDUsedMethod.DELTA:
+            used = self.cluster.osds[osdid]['device_used'] + sum(self.inbound[osdid].values())
+        else:
+            # the shards of up and acting
+            used = self.osd_shardsize_sum_acting[osdid] + sum(
+                self.cluster.get_pg_shardsize(pgid)
+                for pgid in self.osd_pgs_up[osdid] - self.osd_pgs_acting[osdid])
+        return used + add_size
+
+    @lru_cache(maxsize=None)
+    def get_osd_peak_usage(self, osdid, add_size=0):
+        """
+        like get_osd_usage, in percent, but for the peak: the fullness of a target.
+        """
+        return self.get_osd_peak_size(osdid, add_size) * 100 / self.cluster.get_osd_size(osdid, adjust_full_ratio=False)
+
+    def get_inflight(self, osdid):
+        """
+        the number of shards still to be backfilled to osdid.
+        """
+        return len(self.inbound[osdid])
 
     def get_cluster_variance(self):
         """
@@ -4415,7 +4509,7 @@ class PGCandidates:
             for idx, pg_candidate in enumerate(pg_candidates_desc):
                 pg_candidate_size = self.pg_properties[pg_candidate].size
                 # try the largest pg candidate first, and become smaller every step
-                target_predicted_usage = pg_mappings.get_osd_usage(best_target_osd, add_size=pg_candidate_size)
+                target_predicted_usage = pg_mappings.get_osd_peak_usage(best_target_osd, add_size=pg_candidate_size)
                 # if the optimal osd's predicted usage is < (target_usage + source_usage)/2 + limit
                 # the whole PG fits (at least size-wise. the crush check comes later)
                 # -> we try to move the biggest fitting PG first.
@@ -4955,7 +5049,7 @@ def balance(args, cluster):
     found_remap = False
 
     while True:
-        if found_remap_count >= args.max_pg_moves:
+        if args.max_pg_moves is not None and found_remap_count >= args.max_pg_moves:
             logging.info("enough remaps found")
             break
 
@@ -5042,7 +5136,12 @@ def balance(args, cluster):
                     if (destination_osds is None or osdid in destination_osds)
                     and osdid not in skipped_down_osds
                     and osdid not in drain_osds
+                    # no free backfill slot (counts the moves planned so far in this run)
+                    and pg_mappings.get_inflight(osdid) < cluster.get_osd_max_backfills(osdid)
                 ]
+                if not osd_to_candidates:
+                    logging.debug("SKIP pg %s since no destination osd has a free backfill slot", move_pg)
+                    continue
                 pool_pg_shard_count_ideal = cluster.pool_pg_shard_count_ideal(pg_pool, osd_to_candidates)
                 from_osd_pg_count_ideal = pool_pg_shard_count_ideal * cluster.get_osd_size(osd_from, adjust_full_ratio=True)
 
@@ -5073,7 +5172,7 @@ def balance(args, cluster):
 
                     pg_small_enough = False
                     for osd_to in osd_to_candidates:
-                        target_predicted_usage = pg_mappings.get_osd_usage(osd_to, add_size=move_pg_shardsize)
+                        target_predicted_usage = pg_mappings.get_osd_peak_usage(osd_to, add_size=move_pg_shardsize)
 
                         # check if the target osd will be used less than the source
                         # after we moved the pg
@@ -5130,6 +5229,15 @@ def balance(args, cluster):
                             logging.debug(strlazy(lambda:
                                                   f" OK => osd.{osd_to} doesn't have pool={pg_pool} yet "
                                                   f"({to_osd_pg_count[pg_pool]} < {to_osd_pg_count_ideal})"))
+
+                    # ceph refuses the backfill when the target would pass backfillfull; with the sizes of
+                    # `osd df`, as ceph does (not --osdsize)
+                    if cluster.backfillfull_ratio is not None:
+                        osd_to_info = cluster.osds[osd_to]
+                        if (pg_mappings.get_osd_peak_size(osd_to, add_size=move_pg_shardsize)
+                                >= cluster.backfillfull_ratio * osd_to_info['device_size']):
+                            logging.debug(" BAD => osd.%s would pass backfillfull", osd_to)
+                            continue
 
                     if target_constrain_usage:
                         # how full will the target be
@@ -5220,6 +5328,13 @@ def balance(args, cluster):
                 # end of to-loop
             # end of pg loop
         # end of from-loop
+
+        # a whole pass without a move changes nothing, the next one would find nothing either.
+        # (source_attempts restarts while no move was found at all: this loop would never end,
+        # as happens when no destination has a free backfill slot.)
+        if not found_remap:
+            logging.info("no more moves found")
+            break
 
     move_size, move_count = pg_mappings.get_remaps_shardsize_count()
 
