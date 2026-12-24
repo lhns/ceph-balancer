@@ -9,7 +9,7 @@ JJ_CYCLE=${JJ_CYCLE:-/usr/local/bin/jj-cycle}
 
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) runner: $*"; }
 
-# Every JJ_* setting the scripts read (runner.sh, cycle.sh, gates.sh). jj-cycle always runs under this entrypoint, so the
+# Every JJ_* setting the scripts read (runner.sh, cycle.sh; gates.sh reads none). jj-cycle always runs under this entrypoint, so the
 # check lives only here. A removed setting still in a spec would otherwise be ignored without a word.
 known=" JJ_INTERVAL JJ_CYCLE JJ_MAX_MOVE_ATTEMPTS JJ_STATE_DIR JJ_HOSTNAME_FILE JJ_LEADER JJ_SCRIPT JJ_GATES "
 unknown=
