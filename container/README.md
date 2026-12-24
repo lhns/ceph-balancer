@@ -96,7 +96,7 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 
 ## Changes to the optimizer
 
-`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 310 lines added, 75 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
+`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 410 lines added, 155 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
 
 - `--skip-down-osds` (no down OSD as destination) and `--drain-osds` (empty the given OSDs); a down OSD no longer counts as 0% used under `--osdused shardsum`.
 - A negative estimate of already transferred objects is clamped to 0 instead of aborting the run.
@@ -104,7 +104,8 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 - A destination takes at most `osd_max_backfills` pending shards at once: each OSD's running value is gathered with `ceph config show` (after the epoch check, stored in the state as `osd_max_backfills`; 1 where unknown, with a warning), and an OSD whose in-flight shards (up but not yet acting, per shard position for EC; including the moves planned in the same run) reach it is no candidate. `--max-pg-moves` has no default limit any more.
 - A destination's fullness is its peak (`device_used` plus what is still to copy in, outbound moves never subtracted) in the emptiest-first order, the pre-filter and the "not fuller than the source" check; sources keep the credited final fullness. A target must also stay under `backfillfull_ratio` of its `osd df` size, as Ceph checks it.
 - A search pass that finds no move ends the run (it looped until the timeout when no destination had a free slot).
-- Upmap items are merged in the order Ceph applies them: a planned move continues an existing item only if that item placed its source OSD, so EC shards keep their positions (before, `44 9` plus a move 29→44 became `29 9`, two shard moves instead of one).
+- Upmap items are merged in the order Ceph applies them: a planned move continues an existing item only if that item placed its source OSD, so EC shards keep their positions (before, `44 9` plus a move 29→44 became `29 9`, two shard moves instead of one); the `--add-upmaps` reader and the `--ignore-state-upmaps` revert follow the same order (a `pg-upmap-items` line sets the PG's whole item list, applied to the vector Ceph starts from).
+- A move must put the destination strictly below the source (equally full OSDs used to trade a PG), and a PG never returns to an OSD it left earlier in the same run.
 
 Upstream behavior the cycle relies on: `--osdsize crush` (the default) leaves a separate DB device out of an OSD's size, which needs `osd metadata` in the gathered state (hence the cap above); `--min-variance-decrease` acts only with `--ensure-variance-decrease`, which the cycle does not pass.
 
