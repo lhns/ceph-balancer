@@ -4092,6 +4092,17 @@ class PGMappings:
 
         return used
 
+    def _usage_percent(self, osdid, used_bytes):
+        """
+        used_bytes of an osd in percent of its size, without the full_ratio loss.
+        """
+        osd_size = self.cluster.get_osd_size(osdid, adjust_full_ratio=False)
+
+        if osd_size == 0:
+            raise RuntimeError(f"getting relative usage of osd.{osdid} which has size 0 impossible")
+
+        return used_bytes * (100 / osd_size)
+
     @lru_cache(maxsize=None)
     def get_osd_usage(self, osdid, add_size=0):
         """
@@ -4099,18 +4110,7 @@ class PGMappings:
         the fullness is calculated without the full_ratio loss.
         so when fullratio is 0.95 and and device was written to its limit, this function returns 0.95 instead of 1.
         """
-        osd_size = self.cluster.get_osd_size(osdid, adjust_full_ratio=False)
-
-        if osd_size == 0:
-            raise RuntimeError(f"getting relative usage of osd.{osdid} which has size 0 impossible")
-
-        used = self.get_osd_usage_size(osdid, add_size)
-
-        # make it relative
-        used *= 100 / osd_size
-        # logging.debug(f"{osdid} {pformatsize(used)}/{pformatsize(osd_size)} = {used/osd_size * 100:.2f}%")
-
-        return used
+        return self._usage_percent(osdid, self.get_osd_usage_size(osdid, add_size))
 
     @lru_cache(maxsize=None)
     def get_osd_peak_size(self, osdid, add_size=0):
@@ -4121,10 +4121,9 @@ class PGMappings:
         if self.osdused_method == OSDUsedMethod.DELTA:
             used = self.cluster.osds[osdid]['device_used'] + sum(self.inbound[osdid].values())
         else:
-            # the shards of up and acting
+            # the shards of acting, plus every shard still to arrive (full size, by position like the ledger)
             used = self.osd_shardsize_sum_acting[osdid] + sum(
-                self.cluster.get_pg_shardsize(pgid)
-                for pgid in self.osd_pgs_up[osdid] - self.osd_pgs_acting[osdid])
+                self.cluster.get_pg_shardsize(pgid) for pgid in self.inbound[osdid])
         return used + add_size
 
     @lru_cache(maxsize=None)
@@ -4132,7 +4131,7 @@ class PGMappings:
         """
         like get_osd_usage, in percent, but for the peak: the fullness of a target.
         """
-        return self.get_osd_peak_size(osdid, add_size) * 100 / self.cluster.get_osd_size(osdid, adjust_full_ratio=False)
+        return self._usage_percent(osdid, self.get_osd_peak_size(osdid, add_size))
 
     def get_inflight(self, osdid):
         """

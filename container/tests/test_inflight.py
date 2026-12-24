@@ -157,6 +157,27 @@ class Cluster(unittest.TestCase):
         self.assertEqual(pm.get_inflight(fx.S), 0)
 
 
+    def test_size_zero_osd_is_an_error_for_peak_and_final_usage(self):
+        cluster, pm = self.mappings()
+        real = cluster.get_osd_size
+        cluster.get_osd_size = lambda osdid, adjust_full_ratio=True: 0 if osdid == 3 else real(osdid, adjust_full_ratio)
+        with self.assertRaises(RuntimeError):
+            pm.get_osd_usage(3)
+        with self.assertRaises(RuntimeError):
+            pm.get_osd_peak_usage(3)
+
+    def test_shardsum_peak_counts_inbound_by_position(self):
+        cluster = opt.ClusterState(self.paths["budget"], osdsize_method=opt.OSDSizeMethod.CRUSH)
+        cluster.preprocess()
+        pm = opt.PGMappings(cluster, osdused_method=opt.OSDUsedMethod.SHARDSUM, need_simulation=True)
+        # 1.0: N is acting at position 3 and up at position 0, so it is in both sets but still receives position 0
+        shard = cluster.get_pg_shardsize(fx.PG_1BF)
+        inbound = sum(cluster.get_pg_shardsize(pg) for pg in pm.inbound[fx.N])
+        self.assertIn(fx.PG_1BF, pm.inbound[fx.N])
+        self.assertEqual(pm.get_osd_peak_size(fx.N), pm.osd_shardsize_sum_acting[fx.N] + inbound)
+        self.assertEqual(inbound, 4 * shard)
+
+
 class Gather(unittest.TestCase):
     def test_budgets_are_gathered_for_up_osds_and_a_failing_call_means_unknown(self):
         state = fx.build(with_budget=False)
