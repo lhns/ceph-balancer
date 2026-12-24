@@ -5059,26 +5059,24 @@ def balance(args, cluster):
     # number of found remaps
     found_remap_count = 0
 
-    force_finish = False
     found_remap = False
+
+    # pgid -> osds the pg left in the moves saved in this run: never move it back there
+    # (a shard that returns is an undo, and equally full osds could trade it forever)
+    left = defaultdict(set)
 
     while True:
         if args.max_pg_moves is not None and found_remap_count >= args.max_pg_moves:
             logging.info("enough remaps found")
             break
 
-        if force_finish:
-            break
-
-        if found_remap or found_remap_count == 0:
-            source_attempts = 0
-
+        source_attempts = 0
         found_remap = False
         last_attempt = -1
 
         # try to move the biggest pg from the fullest disk to the next suiting smaller disk
         for osd_from, osd_from_used_percent in pg_mappings.get_osd_from_candidates():
-            if found_remap or force_finish:
+            if found_remap:
                 break
 
             # filter only-allowed source osds
@@ -5093,8 +5091,7 @@ def balance(args, cluster):
                              f"--ignore-ideal-pgcounts=destination => lift PGs-on-OSD count constraints - unlocks more balancing opportunities, but fights with ceph's default balancer (which you should turn off then).\n"
                              f"--max-move-attempts=$nr => try to empty more OSDs (fullest first) until giving up\n"
                              "and of course many other configuration options, have a look at `--help`!")
-                force_finish = True
-                continue
+                break
 
             last_attempt = osd_from
 
@@ -5154,7 +5151,8 @@ def balance(args, cluster):
                     and pg_mappings.get_inflight(osdid) < cluster.get_osd_max_backfills(osdid)
                 ]
                 if not osd_to_candidates:
-                    logging.debug("SKIP pg %s since no destination osd has a free backfill slot", move_pg)
+                    logging.debug("SKIP pg %s since no destination candidate "
+                                  "(backfill slots full, down, drained or not allowed)", move_pg)
                     continue
                 pool_pg_shard_count_ideal = cluster.pool_pg_shard_count_ideal(pg_pool, osd_to_candidates)
                 from_osd_pg_count_ideal = pool_pg_shard_count_ideal * cluster.get_osd_size(osd_from, adjust_full_ratio=True)
@@ -5215,6 +5213,10 @@ def balance(args, cluster):
                     if osd_to == osd_from:
                         continue
 
+                    if osd_to in left[move_pg]:
+                        logging.debug(" BAD => pg %s already left osd.%s in this run", move_pg, osd_to)
+                        continue
+
                     logging.debug("TRY-1 move %s osd.%s => osd.%s", move_pg, osd_from, osd_to)
 
                     # in order to not fight the regular balancer, don't move the PG to a disk
@@ -5257,12 +5259,13 @@ def balance(args, cluster):
                         # how full will the target be
                         source_usage = pg_mappings.get_osd_usage(osd_from)
 
-                        # check that the destination osd won't be more full than the source osd
+                        # check that the destination osd will be less full than the source osd (strictly:
+                        # equally full osds would pass the pg back and forth)
                         # but what if we're balanced very good already? wouldn't we allow this if the variance decreased anyway?
                         # the nolimit target usage constraint may be better suited then.
-                        if osd_to_usage > source_usage:
+                        if osd_to_usage >= source_usage:
                             logging.debug(strlazy(lambda:
-                                        f" BAD target will be more full than source currently is: "
+                                        f" BAD target will not be less full than source currently is: "
                                         f"osd.{osd_to} would have {osd_to_usage:.3f}%, "
                                         f"and source's osd.{osd_from} currently is {source_usage:.3f}%"))
                             continue
@@ -5335,6 +5338,7 @@ def balance(args, cluster):
                     if args.save_timings:
                         analysis_duration += time.time() - analysis_start
 
+                    left[move_pg].add(osd_from)
                     found_remap = True
                     found_remap_count += 1
                     break

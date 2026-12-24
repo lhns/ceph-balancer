@@ -178,6 +178,43 @@ class Cluster(unittest.TestCase):
         self.assertEqual(inbound, 4 * shard)
 
 
+class TiePingPong(unittest.TestCase):
+    """Equally full osds must not trade a pg back and forth (moves have no limit by default, so it would only end at
+    the timeout): a move needs a target strictly below the source and never returns a pg to an osd it left."""
+    BOUND = 60
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        path = os.path.join(cls.tmp.name, "tie.xz")
+        fx.write(path, tie=True)
+        cls.cluster = opt.ClusterState(path, osdsize_method=opt.OSDSizeMethod.CRUSH)
+        cls.cluster.preprocess()
+        cls.plan = planned_moves(path, extra=["--max-pg-moves", str(cls.BOUND)])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_plan_ends_before_the_bound(self):
+        self.assertTrue(self.plan)
+        self.assertLess(len(self.plan), self.BOUND)
+
+    def test_no_pg_returns_to_an_osd_it_left(self):
+        left = {}
+        for pgid, osd_from, osd_to in self.plan:
+            self.assertNotIn(osd_to, left.setdefault(pgid, set()), (pgid, osd_from, osd_to))
+            left[pgid].add(osd_from)
+
+    def test_every_move_ends_strictly_below_the_source(self):
+        pm = opt.PGMappings(self.cluster, osdused_method=opt.OSDUsedMethod.DELTA, need_simulation=True)
+        for pgid, osd_from, osd_to in self.plan:
+            shard = self.cluster.get_pg_shardsize(pgid)
+            self.assertLess(pm.get_osd_peak_usage(osd_to, shard), pm.get_osd_usage(osd_from), (pgid, osd_from, osd_to))
+            ok, msg = pm.apply_remap(pgid, osd_from, osd_to)
+            self.assertTrue(ok, msg)
+
+
 class Gather(unittest.TestCase):
     def test_budgets_are_gathered_for_up_osds_and_a_failing_call_means_unknown(self):
         state = fx.build(with_budget=False)
