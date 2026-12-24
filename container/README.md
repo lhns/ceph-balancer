@@ -1,6 +1,6 @@
 # ceph-balancer container
 
-Runs this repo's `placementoptimizer.py` (a fork of upstream at 7cdae483, see Changes to the optimizer below) as a cephadm custom container (`service_type: container`):
+Runs this repo's `placementoptimizer.py` (a fork of upstream at 18dbc30, see Changes to the optimizer below) as a cephadm custom container (`service_type: container`):
 every `JJ_INTERVAL` seconds one cycle checks the mode, the leader and the cluster gates, balances, validates the
 printed `ceph osd pg-upmap-items` / `rm-pg-upmap-items` lines and applies them. The image is
 `ghcr.io/lhns/ceph-balancer`, built by `.github/workflows/image.yml`; it is based on our ceph-nix image, pinned by digest, in two variants (see Tracks and tags).
@@ -33,6 +33,7 @@ ceph auth get-or-create client.balancer mon '
   allow command "versions", allow command "health", allow command "df",
   allow command "osd dump", allow command "osd tree", allow command "osd pool ls",
   allow command "osd crush dump", allow command "osd crush class ls", allow command "osd crush class ls-osd",
+  allow command "osd metadata",
   allow command "pg dump", allow command "pg stat", allow command "osd df",
   allow command "mgr stat", allow command "mgr metadata",
   allow command "osd pg-upmap-items", allow command "osd rm-pg-upmap-items",
@@ -94,13 +95,13 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 
 ## Changes to the optimizer
 
-`placementoptimizer.py` is upstream at 7cdae483 plus these changes (about 215 lines added, 25 removed; `git diff 7cdae483 master -- placementoptimizer.py`). CI pins its checksum.
+`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 120 lines added, 6 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
 
 - `--skip-down-osds` (no down OSD as destination) and `--drain-osds` (empty the given OSDs); a down OSD no longer counts as 0% used under `--osdused shardsum`.
-- Crash fixes: `moves_from_up_acting` pads the shorter side when the acting set is wider than the up set; the empty incoming PG no longer raises `UnboundLocalError`; a negative estimate of already transferred objects is clamped to 0; `undo-remapped` used the wrong option names.
-- Undersized PGs of replicated pools are balanced (the up set is padded to the pool size); PGs with a full `pg_upmap` are not moved; no `pg-upmap-items` identical to the cluster's is emitted.
-- Shard sizes of compressed pools are scaled to their size on disk.
-- `show --osds` skips OSDs without stats; `undo-remapped` now honors its `--only-on-osds` option.
+- A negative estimate of already transferred objects is clamped to 0 instead of aborting the run.
+- Undersized PGs of replicated pools are balanced (the up set is padded to the pool size).
+
+Upstream behavior the cycle relies on: `--osdsize crush` (the default) leaves a separate DB device out of an OSD's size, which needs `osd metadata` in the gathered state (hence the cap above); `--min-variance-decrease` acts only with `--ensure-variance-decrease`, which the cycle does not pass.
 
 The retry when the osdmap changes while gathering is in `cycle.sh`, not in the optimizer.
 

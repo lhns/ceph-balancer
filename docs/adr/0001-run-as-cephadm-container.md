@@ -16,7 +16,7 @@ Status: proposed
 
 ## Decision
 - One image, `ghcr.io/lhns/ceph-balancer`, built by CI from this repo: CentOS Stream 9, upstream `ceph-common` pinned
-  to the cluster's release, this repo's `placementoptimizer.py`, a fork of upstream at 7cdae483 with a few fixes and options (list in
+  to the cluster's release, this repo's `placementoptimizer.py`, a fork of upstream (base commit in `container/README.md`) with a few fixes and options (list in
   `container/README.md`; checksum checked at build) and `container/`:
   `gates.sh` (the playbook's gates), `jj-cycle` (one cycle), `jj-runner` (the loop).
 - The spec pins the image by tag and digest. Updating the balancer means changing that line and `ceph orch apply`;
