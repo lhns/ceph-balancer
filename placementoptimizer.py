@@ -16,6 +16,7 @@ import json
 import logging
 import lzma
 import math
+import os
 import re
 import socket
 import statistics
@@ -234,6 +235,13 @@ def parse_args():
                                 "noise of the usage estimates. default: %(default)s"))
     balancep.add_argument('--ensure-variance-decrease', action='store_true',
                           help='make sure that only movements which decrease the fill rate variance are performed')
+    balancep.add_argument('--usage-history', metavar='FILE',
+                          help=("a move must be larger than the noise of its source's crush class: how far the "
+                                "predicted usage of an osd moves between two runs by itself, measured as the median "
+                                "deviation from the class' median shift. FILE holds each osd's predicted usage after "
+                                "the previous run's plan; it is read at the start and rewritten at the end. "
+                                "without a file, this run plans nothing and only writes it. "
+                                "without this option, there is no such check. drain mode ignores it."))
     balancep.add_argument('--max-move-attempts', type=int, default=2,
                           help=("current source OSD can't be emptied more, "
                                 "try this many more other OSDs candidates to empty. default: %(default)s"))
@@ -4922,6 +4930,102 @@ def list_highlight(osdlist, changepos, colorcode):
     return f"[{', '.join(ret)}]"
 
 
+USAGE_HISTORY_VERSION = 1
+
+
+def usage_drifts(prev_osds, now_osds):
+    """
+    {crush class -> [usage change in pp of each osd that is in both and has the same class in both]}.
+    both are {osdid: {"class": str, "usage": percent}}.
+    """
+    drifts = defaultdict(list)
+    for osdid, prev in prev_osds.items():
+        now = now_osds.get(osdid)
+        if now is None or prev["class"] != now["class"]:
+            continue
+        drifts[now["class"]].append(now["usage"] - prev["usage"])
+    return drifts
+
+
+def usage_noise(prev_osds, now_osds):
+    """
+    the noise of a class: how far its osds' usage moves between two runs by itself, in percentage points.
+    the median shift of the class (common growth, which changes no ranking) is taken out, and the noise is the
+    median of what is left. a class that doesn't drift has noise 0.
+    >>> usage_noise({1: {"class": "hdd", "usage": 50}, 2: {"class": "hdd", "usage": 50}, 3: {"class": "hdd", "usage": 50}},
+    ...             {1: {"class": "hdd", "usage": 51}, 2: {"class": "hdd", "usage": 51}, 3: {"class": "hdd", "usage": 52}})
+    {'hdd': 0}
+    """
+    return {cls: statistics.median(abs(d - statistics.median(ds)) for d in ds)
+            for cls, ds in usage_drifts(prev_osds, now_osds).items()}
+
+
+def read_usage_history(path):
+    """
+    (gather timestamp, {osdid: {"class", "usage"}}) from a history file, None if there is none.
+    a file that can't be read or understood is a warning and counts as none.
+    """
+    try:
+        with open(path) as fd:
+            data = json.load(fd)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logging.warning("usage history %s is unreadable (%s), ignoring it", path, exc)
+        return None
+
+    try:
+        if data["version"] != USAGE_HISTORY_VERSION:
+            raise ValueError(f"version {data['version']}")
+        osds = {int(osdid): {"class": str(o["class"]), "usage": float(o["usage"])}
+                for osdid, o in data["osds"].items()}
+        return str(data["timestamp"]), osds
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        logging.warning("usage history %s is corrupt (%r), ignoring it", path, exc)
+        return None
+
+
+def write_usage_history(path, timestamp, osds):
+    """atomically: a reader sees the old file or the new one"""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w") as fd:
+            json.dump({"version": USAGE_HISTORY_VERSION, "timestamp": timestamp,
+                       "osds": {str(osdid): o for osdid, o in sorted(osds.items())}}, fd)
+        os.replace(tmp, path)
+    except OSError as exc:
+        logging.warning("could not write usage history %s: %s", path, exc)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def osd_usage_snapshot(cluster, pg_mappings):
+    """{osdid: {"class", "usage"}} of the osds that have a crush class and a size, as the balancer sees them now"""
+    snap = dict()
+    for osdid, props in cluster.osds.items():
+        if props.get("crush_class") is None or cluster.get_osd_size(osdid, adjust_full_ratio=False) == 0:
+            continue
+        snap[osdid] = {"class": props["crush_class"], "usage": pg_mappings.get_osd_usage(osdid)}
+    return snap
+
+
+def log_usage_noise(prev_timestamp, now_timestamp, prev_osds, now_osds, cluster):
+    """what the noise rests on, at INFO: the age of the history, and per class pp, bytes on the median osd, osds"""
+    try:
+        age = datetime.datetime.fromisoformat(now_timestamp) - datetime.datetime.fromisoformat(prev_timestamp)
+        age = f"{age.total_seconds() / 60:.1f} min"
+    except (TypeError, ValueError):
+        age = "unknown"
+    logging.info("usage history from %s, %s before this state (%s)", prev_timestamp, age, now_timestamp)
+    drifts = usage_drifts(prev_osds, now_osds)
+    for cls, noise in sorted(usage_noise(prev_osds, now_osds).items()):
+        sizes = [cluster.get_osd_size(osdid, adjust_full_ratio=False) for osdid, o in now_osds.items() if o["class"] == cls]
+        logging.info("  noise of class %s: %.5f pp = %s on the median osd, over %d osds",
+                     cls, noise, pformatsize(noise / 100 * statistics.median(sizes)), len(drifts[cls]))
+
+
 def balance(args, cluster):
     if cluster.pinned_pgs:
         logging.warning("%d PG(s) have a full pg_upmap; balance will not move them", len(cluster.pinned_pgs))
@@ -4978,6 +5082,7 @@ def balance(args, cluster):
 
     target_constrain_usage = not args.ignore_target_usage
     target_constrain_limit = args.ensure_target_limits
+    ensure_variance_decrease = args.ensure_variance_decrease
     prefilter_pgsize = not args.ignore_pgsize_toolarge
 
     # movement change tracking and logging
@@ -5062,9 +5167,28 @@ def balance(args, cluster):
         # relax the checks that would otherwise refuse to move a pg onto an osd
         # that ends up fuller than the drained one.
         target_constrain_usage = False
+        target_constrain_limit = False
+        ensure_variance_decrease = False
         prefilter_pgsize = False
         ignore_ideal_pgcounts_src = True
         ignore_ideal_pgcounts_dest = True
+
+    # a move must be larger than the noise of its source's class (--usage-history), not when draining
+    usage_noise_pp = None
+    no_history = False
+    if args.usage_history:
+        now_osds = osd_usage_snapshot(cluster, pg_mappings)
+        history = read_usage_history(args.usage_history)
+        if history is None:
+            logging.info("no usage history in %s: the noise is unknown", args.usage_history)
+            no_history = not drain_osds
+        else:
+            usage_noise_pp = usage_noise(history[1], now_osds)
+            log_usage_noise(history[0], cluster.state["timestamp"], history[1], now_osds, cluster)
+        if drain_osds:
+            usage_noise_pp = None
+        elif no_history:
+            logging.info("planning nothing this run, the file is written for the next one")
 
     # number of found remaps
     found_remap_count = 0
@@ -5075,7 +5199,7 @@ def balance(args, cluster):
     # (a shard that returns is an undo, and equally full osds could trade it forever)
     left = defaultdict(set)
 
-    while True:
+    while not no_history:
         if args.max_pg_moves is not None and found_remap_count >= args.max_pg_moves:
             logging.info("enough remaps found")
             break
@@ -5092,6 +5216,14 @@ def balance(args, cluster):
             # filter only-allowed source osds
             if source_osds is not None:
                 if osd_from not in source_osds:
+                    continue
+
+            source_noise_pp = None
+            if usage_noise_pp is not None:
+                source_class = cluster.osds[osd_from]["crush_class"]
+                source_noise_pp = usage_noise_pp.get(source_class)
+                if source_noise_pp is None:
+                    logging.debug("SKIP osd.%s as source: no usage noise known for class %s", osd_from, source_class)
                     continue
 
             source_attempts += 1
@@ -5141,6 +5273,12 @@ def balance(args, cluster):
                     continue
 
                 move_pg_shardsize = pg_candidates.get_size(move_pg)
+                if source_noise_pp is not None:
+                    noise_size = source_noise_pp / 100 * cluster.get_osd_size(osd_from, adjust_full_ratio=False)
+                    if move_pg_shardsize <= noise_size:
+                        logging.debug("SKIP pg %s from osd.%s: shard %s is not above the usage noise of %s",
+                                      move_pg, osd_from, pformatsize(move_pg_shardsize), pformatsize(noise_size))
+                        continue
                 logging.debug("TRY-0 moving pg %s (%s/%s) with %s from osd.%s", move_pg, move_pg_idx+1, len(pg_candidates), pformatsize(move_pg_shardsize), osd_from)
 
                 # a pg with no placed shards at all gives us nothing to move,
@@ -5302,7 +5440,7 @@ def balance(args, cluster):
                     # check if the variance is decreasing
                     new_variance = try_pg_move.get_placement_variance(osd_from, osd_to)
 
-                    if args.ensure_variance_decrease and new_variance >= variance_before * (1.0 - args.min_variance_decrease):
+                    if ensure_variance_decrease and new_variance >= variance_before * (1.0 - args.min_variance_decrease):
                         # even if the variance increases, we ensure we do progress by the
                         # guaranteed usage rate decline (or limiting device elimination)
                         logging.debug(f" BAD => variance not decreasing: {new_variance:.6f} not < {variance_before:.6f}")
@@ -5365,6 +5503,11 @@ def balance(args, cluster):
             break
 
     move_size, move_count = pg_mappings.get_remaps_shardsize_count()
+
+    if args.usage_history:
+        # the usage after this plan: the next run measures its noise against it. (apply_remap flushes the
+        # get_osd_usage cache, so these are not the values from the start)
+        write_usage_history(args.usage_history, cluster.state["timestamp"], osd_usage_snapshot(cluster, pg_mappings))
 
     # generation performance
     if args.save_timings:

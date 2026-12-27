@@ -1,6 +1,6 @@
 # 3. Pace balancing by per-OSD backfill slots
 
-Status: accepted (owner, 2026-12-24). Partly supersedes ADR 0001 (pending-moves gate, credentials).
+Status: accepted (owner, 2026-12-24). Partly supersedes ADR 0001 (pending-moves gate, credentials). Extended by ADR 0004 (gain criterion for a move).
 
 ## Context
 - The cycle skipped when more than `JJ_MAX_PENDING` PGs were moving, else planned up to `JJ_MAX_PG_MOVES` more. The gate

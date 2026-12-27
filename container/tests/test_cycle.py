@@ -73,7 +73,10 @@ class Cycle(Base):
         self.assertEqual(a[1], "balance")
         self.assertNotIn("--max-pg-moves", a)  # unbounded: the optimizer's slot budget limits the run
         self.assertIn("--max-move-attempts=100", a)
-        self.assertEqual(a[-1], "--ignore-pgsize-toolarge")
+        self.assertIn("--ignore-pgsize-toolarge", a)
+        # ADR 0004: no move without gain, and the history file that measures the noise, next to the run logs
+        self.assertEqual(a[-4:], ["--ensure-variance-decrease", "--ensure-target-limits",
+                                  "--usage-history", self.state + "/runs/usage.json"])
         self.assertNotIn("--skip-down-osds", a)  # the gates cover down OSDs
         self.assertNotIn("--only-poolid", a)
         self.assertFalse([x for x in a if "\\" in x])  # a stray backslash would reach the balancer
@@ -299,6 +302,7 @@ cat "$d/$n"
             for ext in ("upmaps", "log", "time"):
                 self.write("%s/2020%04dT000000Z.%s" % (d, i, ext), "x")
         self.write(d + "/notes.txt", "keep")
+        self.write(d + "/usage.json", "history")  # ADR 0004: kept per host, only timestamp-named runs are pruned
         p = self.cycle()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         stamps = sorted({f.split(".")[0] for f in self.runs() if f[0].isdigit()})
@@ -306,6 +310,7 @@ cat "$d/$n"
         self.assertEqual(stamps[0], "20200005T000000Z")
         self.assertEqual(self.read(d + "/20200004T000000Z.log"), "")
         self.assertIn("notes.txt", self.runs())
+        self.assertEqual(self.read(d + "/usage.json"), "history")
 
     @unittest.skipUnless(shutil.which("flock"), "needs flock")
     def test_lock_held_is_skipped(self):
