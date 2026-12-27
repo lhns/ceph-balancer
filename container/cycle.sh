@@ -92,7 +92,8 @@ cmd=(timeout "$BALANCE_TIMEOUT")
 if [ -x /usr/bin/time ]; then cmd+=(/usr/bin/time -f 'balance: %e s wall, %U s user, peak RSS %M KiB' -o "$base.time"); fi
 # no --skip-down-osds: the gates skip the cycle while an OSD is down, before the run and again before applying
 cmd+=(python3 "$JJ_SCRIPT" -v balance --max-move-attempts="$JJ_MAX_MOVE_ATTEMPTS"
-  --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge)
+  --ignore-ideal-pgcounts all --osdused delta --ignore-pgsize-toolarge
+  --ensure-variance-decrease --ensure-target-limits --usage-history "$runs/usage.json")
 [ -z "$only_poolid" ] || cmd+=(--only-poolid "$only_poolid")
 log "balancing, output in $base.upmaps and $base.log"
 # While PGs move the osdmap changes constantly and the gathering of a consistent state ("safe gather") can fail with

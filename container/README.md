@@ -93,10 +93,11 @@ Fixed, not settable: the first cycle starts 60 s after the start, a cycle is kil
 `jj-runner --once` runs one cycle and exits with its exit code. The container log (`podman logs`, journald) has one
 UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the commands), `.log` (the balancer's
 `-v` output) and `.time` (wall time, peak memory) to the `runs` directory, which the spec keeps under the daemon directory.
+The same directory holds `usage.json`, the usage history of Rule 2 below: one per host, rewritten by every run, not pruned with the old runs. A host that has none (first run, a new acting host) plans nothing in its first cycle and only writes it.
 
 ## Changes to the optimizer
 
-`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 410 lines added, 155 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
+`placementoptimizer.py` is upstream at 18dbc30 plus these changes (about 556 lines added, 156 removed; `git diff 18dbc30 master -- placementoptimizer.py`). CI pins its checksum.
 
 - `--skip-down-osds` (no down OSD as destination) and `--drain-osds` (empty the given OSDs); a down OSD no longer counts as 0% used under `--osdused shardsum`.
 - A negative estimate of already transferred objects is clamped to 0 instead of aborting the run.
@@ -106,8 +107,9 @@ UTC-timestamped line per step. Each balancer run writes `<UTC time>.upmaps` (the
 - A search pass that finds no move ends the run (it looped until the timeout when no destination had a free slot).
 - Upmap items are merged in the order Ceph applies them: a planned move continues an existing item only if that item placed its source OSD, so EC shards keep their positions (before, `44 9` plus a move 29→44 became `29 9`, two shard moves instead of one); the `--add-upmaps` reader and the `--ignore-state-upmaps` revert follow the same order (a `pg-upmap-items` line sets the PG's whole item list, applied to the vector Ceph starts from).
 - A move must put the destination strictly below the source (equally full OSDs used to trade a PG), and a PG never returns to an OSD it left earlier in the same run.
+- A move must earn its cost (ADR 0004). Rule 1: the cycle passes `--ensure-variance-decrease --ensure-target-limits` (no move that does not lower the fill-rate variance or that makes its target the pool's limiting OSD); `--drain-osds` overrides both. Rule 2: `--usage-history FILE` (the cycle passes `runs/usage.json`) skips a PG whose shard is not larger than the noise of its source's crush class times the source's size. The noise is measured, not set: each run stores every OSD's class and predicted usage after its plan, and the next run takes, per class, the median over the OSDs of how far their usage moved since, after subtracting the class's median shift. Without the file (or when it is corrupt) the run plans nothing and writes it; without the option nothing changes. The noise per class (in pp, bytes and number of OSDs) is logged at INFO at the start of a run. Drain mode ignores Rule 2.
 
-Upstream behavior the cycle relies on: `--osdsize crush` (the default) leaves a separate DB device out of an OSD's size, which needs `osd metadata` in the gathered state (hence the cap above); `--min-variance-decrease` acts only with `--ensure-variance-decrease`, which the cycle does not pass.
+Upstream behavior the cycle relies on: `--osdsize crush` (the default) leaves a separate DB device out of an OSD's size, which needs `osd metadata` in the gathered state (hence the cap above); `--min-variance-decrease` acts only with `--ensure-variance-decrease`, which the cycle passes since ADR 0004 with the minimum left at 0 (a plain strict decrease).
 
 The retry when the osdmap changes while gathering is in `cycle.sh`, not in the optimizer.
 
